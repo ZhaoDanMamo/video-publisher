@@ -8,6 +8,7 @@ use wasm_bindgen_futures::spawn_local;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Publish,
+    Assets,
     Accounts,
     Tasks,
     Settings,
@@ -112,6 +113,23 @@ fn task_publish_badge(task: &Task) -> (&'static str, &'static str) {
         }
     }
     (task_status_label(&task.status), task_status_class(&task.status))
+}
+
+fn work_status_badge(work: &PlatformWork) -> (String, &'static str) {
+    let state = work.status_state.as_deref().unwrap_or("");
+    let (default_label, class) = match state {
+        "published" => ("已发布", "badge badge-valid"),
+        "reviewing" => ("审核中", "badge badge-warn"),
+        "submitted" => ("已提交", "badge badge-running"),
+        "failed" => ("未通过", "badge badge-invalid"),
+        _ => ("状态未知", "badge badge-unknown"),
+    };
+    let label = work
+        .status
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_label.to_string());
+    (label, class)
 }
 
 fn login_status_label(status: &str) -> &'static str {
@@ -399,6 +417,11 @@ fn Icon(#[prop(into)] name: String) -> impl IntoView {
                 <circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>
             </svg>
         }.into_any(),
+        "assets" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+            </svg>
+        }.into_any(),
         "settings" => view! {
             <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/>
@@ -545,12 +568,14 @@ fn App() -> impl IntoView {
 
     let page_title = move || match view.get() {
         View::Publish => "发布中心",
+        View::Assets => "作品资产",
         View::Accounts => "账号矩阵",
         View::Tasks => "任务与审核",
         View::Settings => "系统设置",
     };
     let page_sub = move || match view.get() {
         View::Publish => "上传视频、自动抓取封面并一键分发到四个平台",
+        View::Assets => "查看已发作品资产并撤销 / 删除作品",
         View::Accounts => "扫码连接平台账号，本地加密保存登录态",
         View::Tasks => "实时查看发布进度与平台审核状态",
         View::Settings => "运行模式、Worker 自检与 MCP 接入",
@@ -571,6 +596,10 @@ fn App() -> impl IntoView {
                     <button class="nav-item" class:active=move || view.get() == View::Publish on:click=move |_| view.set(View::Publish)>
                         <span class="nav-ico"><Icon name="rocket"/></span>
                         <span class="nav-text">"发布中心"</span>
+                    </button>
+                    <button class="nav-item" class:active=move || view.get() == View::Assets on:click=move |_| view.set(View::Assets)>
+                        <span class="nav-ico"><Icon name="assets"/></span>
+                        <span class="nav-text">"作品资产"</span>
                     </button>
                     <button class="nav-item" class:active=move || view.get() == View::Accounts on:click=move |_| view.set(View::Accounts)>
                         <span class="nav-ico"><Icon name="users"/></span>
@@ -625,6 +654,7 @@ fn App() -> impl IntoView {
                 <section class="content">
                     {move || match view.get() {
                         View::Publish => view! { <PublishView /> }.into_any(),
+                        View::Assets => view! { <AssetsView /> }.into_any(),
                         View::Accounts => view! { <AccountsView /> }.into_any(),
                         View::Tasks => view! { <TasksView /> }.into_any(),
                         View::Settings => view! { <SettingsView /> }.into_any(),
@@ -1593,7 +1623,7 @@ fn PublishView() -> impl IntoView {
     };
 
     view! {
-        <div class="page">
+        <div class="page publish-page">
             {move || {
                 if ctx.settings.get().fake_mode {
                     Some(view! {
@@ -1905,36 +1935,383 @@ fn PublishView() -> impl IntoView {
                                 }}
                             </div>
                         </div>
-                        <div class="submit-area studio-footer">
-                            {move || {
-                                let over = title.get().chars().count() > 30;
-                                if over && (sel_weibo.get() || sel_douyin.get()) {
-                                    Some(view! {
-                                        <div class="warn-text">
-                                            "默认标题超过 30 字：可在右侧为抖音/微博填写「平台独立标题」，或缩短默认标题"
-                                        </div>
-                                    })
-                                } else {
-                                    None
-                                }
-                            }}
-                            <button class="btn btn-primary btn-lg publish-btn" disabled=move || submitting.get() on:click=submit>
-                                <Icon name="send"/>
-                                <span>
-                                    {move || {
-                                        if submitting.get() {
-                                            "正在提交…".to_string()
-                                        } else {
-                                            format!("一键发布到 {} 个平台", selected_count())
-                                        }
-                                    }}
-                                </span>
-                            </button>
-                            <div class="submit-hint">"任务按顺序在后台执行；可在任务中心查看进度、取消或重试"</div>
-                        </div>
                     </section>
                 </div>
             </div>
+            <div class="publish-dock">
+                <div class="publish-dock-info">
+                    {move || {
+                        let over = title.get().chars().count() > 30;
+                        if over && (sel_weibo.get() || sel_douyin.get()) {
+                            view! {
+                                <div class="warn-text dock-warn">
+                                    "默认标题超过 30 字：可在右侧为抖音/微博填写「平台独立标题」，或缩短默认标题"
+                                </div>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <div class="dock-status">
+                                    <span class="live-dot"></span>
+                                    <span>{format!("已选择 {} 个平台 · 任务按顺序在后台执行", selected_count())}</span>
+                                </div>
+                            }.into_any()
+                        }
+                    }}
+                </div>
+                <button class="btn btn-primary btn-lg publish-btn" disabled=move || submitting.get() on:click=submit>
+                    <Icon name="send"/>
+                    <span>
+                        {move || {
+                            if submitting.get() {
+                                "正在提交…".to_string()
+                            } else {
+                                format!("一键发布到 {} 个平台", selected_count())
+                            }
+                        }}
+                    </span>
+                </button>
+            </div>
+        </div>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 作品资产 / 撤销发布
+// ---------------------------------------------------------------------------
+#[component]
+fn AssetsView() -> impl IntoView {
+    let ctx = expect_context::<AppCtx>();
+    let platform = RwSignal::new("douyin".to_string());
+    let account = RwSignal::new(String::new());
+    let works = RwSignal::new(Vec::<PlatformWork>::new());
+    let loaded = RwSignal::new(false);
+    let loading = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let confirm = RwSignal::new(Option::<PlatformWork>::None);
+    let deleting = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        let pid = platform.get();
+        let list = ctx.accounts.get();
+        let current = account.get_untracked();
+        let valid = !current.is_empty() && list.iter().any(|a| a.id == current && a.platform == pid);
+        if !valid {
+            match list.iter().find(|a| a.platform == pid) {
+                Some(first) => account.set(first.id.clone()),
+                None => account.set(String::new()),
+            }
+        }
+    });
+
+    let platform_tabs: Vec<(&'static str, &'static str)> = vec![
+        ("douyin", "抖音"),
+        ("kuaishou", "快手"),
+        ("tencent", "视频号"),
+        ("weibo", "微博"),
+    ];
+
+    let load_works = move |_| {
+        if loading.get_untracked() {
+            return;
+        }
+        let pid = platform.get_untracked();
+        if pid == "weibo" {
+            works.set(Vec::new());
+            loaded.set(false);
+            error.set("微博账号资产管理与撤销发布暂未适配，请到微博后台处理。".into());
+            return;
+        }
+        let acc = account.get_untracked();
+        if acc.is_empty() {
+            show_toast(&ctx, "error", "请先在「账号矩阵」添加并登录对应平台账号");
+            return;
+        }
+        loading.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            match fetch_works(&pid, &acc).await {
+                Ok(list) => {
+                    works.set(list);
+                    loaded.set(true);
+                    loading.set(false);
+                }
+                Err(e) => {
+                    works.set(Vec::new());
+                    loaded.set(true);
+                    loading.set(false);
+                    error.set(e);
+                }
+            }
+        });
+    };
+
+    let do_delete = move |_| {
+        if deleting.get_untracked() {
+            return;
+        }
+        let Some(work) = confirm.get_untracked() else { return };
+        let pid = platform.get_untracked();
+        let acc = account.get_untracked();
+        deleting.set(true);
+        spawn_local(async move {
+            match delete_work(&pid, &acc, &work.work_id, &work.title).await {
+                Ok(_) => {
+                    deleting.set(false);
+                    confirm.set(None);
+                    show_toast(&ctx, "success", "已撤销并删除作品，正在刷新列表");
+                    match fetch_works(&pid, &acc).await {
+                        Ok(list) => {
+                            works.set(list);
+                            loaded.set(true);
+                        }
+                        Err(e) => error.set(e),
+                    }
+                }
+                Err(e) => {
+                    deleting.set(false);
+                    confirm.set(None);
+                    show_toast(&ctx, "error", &e);
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="page assets-page">
+            <div class="toolbar">
+                <div class="toolbar-info">
+                    <span class="toolbar-pill">
+                        <span class="live-dot"></span>
+                        "账号资产 · 支持撤销发布"
+                    </span>
+                    <span class="toolbar-note">
+                        "复用账号持久化浏览器档案访问平台作品管理页；删除操作不可恢复，请谨慎确认。"
+                    </span>
+                </div>
+            </div>
+
+            <section class="card asset-panel">
+                <div class="asset-controls">
+                    <div class="asset-platform-tabs">
+                        <For
+                            each=move || platform_tabs.clone()
+                            key=|(id, _)| id.to_string()
+                            children={move |(id, label)| {
+                                let id_click = id.to_string();
+                                let id_active = id.to_string();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="asset-tab"
+                                        class:active=move || platform.get() == id_active
+                                        on:click=move |_| {
+                                            platform.set(id_click.clone());
+                                            works.set(Vec::new());
+                                            loaded.set(false);
+                                            error.set(String::new());
+                                        }
+                                    >
+                                        <span class="asset-tab-ico" style=format!("background:{}", platform_color(id))>
+                                            {platform_icon(id)}
+                                        </span>
+                                        <span>{label}</span>
+                                    </button>
+                                }
+                            }}
+                        />
+                    </div>
+                    <div class="asset-account-row">
+                        <select
+                            class="select asset-account-select"
+                            prop:value=move || account.get()
+                            on:change=move |ev| {
+                                account.set(event_target_value(&ev));
+                                works.set(Vec::new());
+                                loaded.set(false);
+                                error.set(String::new());
+                            }
+                            disabled=move || {
+                                let pid = platform.get();
+                                pid == "weibo"
+                                    || ctx.accounts.get().iter().all(|a| a.platform != pid)
+                            }
+                        >
+                            <option value="">"选择已登录账号"</option>
+                            <For
+                                each={move || {
+                                    let pid = platform.get();
+                                    ctx.accounts
+                                        .get()
+                                        .into_iter()
+                                        .filter(|a| a.platform == pid)
+                                        .collect::<Vec<_>>()
+                                }}
+                                key=|a| a.id.clone()
+                                children={move |a| view! {
+                                    <option value=a.id.clone()>
+                                        {format!("{}（{}）", a.account_name, account_status_label(&a.status))}
+                                    </option>
+                                }}
+                            />
+                        </select>
+                        <button
+                            class="btn btn-primary btn-sm"
+                            disabled=move || {
+                                loading.get() || platform.get() == "weibo" || account.get().is_empty()
+                            }
+                            on:click=load_works
+                        >
+                            <Icon name="refresh"/>
+                            {move || if loading.get() { "读取中…" } else { "读取作品" }}
+                        </button>
+                    </div>
+                </div>
+                <div class="asset-hint">
+                    "当前支持抖音 / 快手 / 视频号作品列表与删除；删除后会重新拉取列表确认作品已移除。微博暂未适配。"
+                </div>
+            </section>
+
+            <section class="card asset-list-card">
+                {move || {
+                    let pid = platform.get();
+                    if loading.get() {
+                        return Some(view! {
+                            <div class="asset-state">
+                                <span class="spinner"></span>
+                                <div>
+                                    <div class="asset-state-title">{format!("正在读取{}账号作品…", platform_label(&pid))}</div>
+                                    <div class="asset-state-sub">"将通过账号持久化浏览器档案打开平台作品管理页"</div>
+                                </div>
+                            </div>
+                        }.into_any());
+                    }
+                    let err = error.get();
+                    if !err.is_empty() {
+                        return Some(view! {
+                            <div class="asset-state error">
+                                <div class="asset-state-title">"未能读取或操作作品"</div>
+                                <div class="asset-state-sub">{err}</div>
+                            </div>
+                        }.into_any());
+                    }
+                    if pid == "weibo" {
+                        return Some(view! {
+                            <div class="asset-state">
+                                <div class="asset-state-title">"微博作品资产管理与撤销暂未适配"</div>
+                                <div class="asset-state-sub">"当前版本先支持抖音、快手、视频号；微博请到平台后台处理。"</div>
+                            </div>
+                        }.into_any());
+                    }
+                    if !loaded.get() {
+                        return Some(view! {
+                            <div class="asset-state">
+                                <div class="asset-state-title">"选择账号并读取作品"</div>
+                                <div class="asset-state-sub">"读取后可在此查看作品状态，并执行撤销 / 删除。"</div>
+                            </div>
+                        }.into_any());
+                    }
+                    let list = works.get();
+                    if list.is_empty() {
+                        return Some(view! {
+                            <div class="asset-state">
+                                <div class="asset-state-title">"没有读取到视频作品"</div>
+                                <div class="asset-state-sub">"账号可能尚未发布视频，或平台列表接口暂未返回数据。"</div>
+                            </div>
+                        }.into_any());
+                    }
+                    Some(view! {
+                        <div class="work-list">
+                            <div class="work-list-head">
+                                <span>{format!("共 {} 个作品", list.len())}</span>
+                                <span class="toolbar-note">"按平台返回顺序（通常最新在前）"</span>
+                            </div>
+                            <For
+                                each=move || works.get()
+                                key=|w| format!("{}|{}", w.work_id, w.title)
+                                children={move |w| {
+                                    let (status_label, status_cls) = work_status_badge(&w);
+                                    let title_text = if w.title.trim().is_empty() {
+                                        "（无标题作品）".to_string()
+                                    } else {
+                                        w.title.clone()
+                                    };
+                                    let time_text = if w.publish_time.trim().is_empty() {
+                                        "发布时间未知".to_string()
+                                    } else {
+                                        format!("发布于 {}", w.publish_time)
+                                    };
+                                    let id_text = if w.work_id.trim().is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("作品 ID {}", w.work_id)
+                                    };
+                                    let w_click = w.clone();
+                                    view! {
+                                        <div class="work-row">
+                                            <div class="work-main">
+                                                <div class="work-title-line">
+                                                    <span class="work-title">{title_text}</span>
+                                                    <span class=status_cls>{status_label}</span>
+                                                </div>
+                                                <div class="work-meta">
+                                                    <span>{time_text}</span>
+                                                    {(!id_text.is_empty()).then(|| view! {
+                                                        <span class="work-id">{format!(" · {}", id_text)}</span>
+                                                    })}
+                                                </div>
+                                            </div>
+                                            <div class="work-actions">
+                                                <button
+                                                    class="btn btn-ghost btn-sm danger"
+                                                    on:click=move |_| confirm.set(Some(w_click.clone()))
+                                                >"撤销并删除"</button>
+                                            </div>
+                                        </div>
+                                    }
+                                }}
+                            />
+                        </div>
+                    }.into_any())
+                }}
+            </section>
+
+            {move || {
+                confirm.get().map(|work| {
+                    let title = if work.title.trim().is_empty() {
+                        "（无标题作品）".to_string()
+                    } else {
+                        work.title.clone()
+                    };
+                    view! {
+                        <div class="modal-mask">
+                            <div class="modal confirm-modal">
+                                <div class="modal-kicker">"DANGER ZONE"</div>
+                                <div class="modal-title">"撤销并删除作品？"</div>
+                                <p class="sms-desc">
+                                    "将从平台账号中删除以下作品，操作不可恢复。删除后会自动刷新作品列表确认结果。"
+                                </p>
+                                <div class="confirm-target">
+                                    {format!("{} · {}", platform_label(&platform.get()), title)}
+                                </div>
+                                <div class="sms-actions">
+                                    <button
+                                        class="btn btn-ghost"
+                                        disabled=move || deleting.get()
+                                        on:click=move |_| confirm.set(None)
+                                    >"取消"</button>
+                                    <button
+                                        class="btn btn-danger"
+                                        disabled=move || deleting.get()
+                                        on:click=do_delete
+                                    >
+                                        {move || if deleting.get() { "正在删除…" } else { "确认删除" }}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                })
+            }}
         </div>
     }
 }
@@ -2138,10 +2515,10 @@ fn QrModal() -> impl IntoView {
                 let status_class = format!("badge login-{}", t.status);
                 let platform = platform_label(&t.platform).to_string();
                 let tip = match t.platform.as_str() {
-                    "douyin" => "打开抖音 App → 扫一扫；若触发短信验证，请留意手机短信。",
-                    "kuaishou" => "打开快手 App → 扫一扫，在手机上确认登录。",
-                    "tencent" => "打开微信 → 扫一扫，在手机上确认登录视频号助手。",
-                    "weibo" => "打开微博 App → 扫一扫，在手机上确认登录。",
+                    "douyin" => "已打开本机内置浏览器窗口并进入抖音创作者中心，可直接在窗口中扫码登录，也可扫描上方二维码；若触发短信验证，请留意手机短信。",
+                    "kuaishou" => "已打开本机内置浏览器窗口并进入快手登录页，可直接在窗口中扫码，也可扫描上方二维码。",
+                    "tencent" => "已打开本机内置浏览器窗口并进入视频号助手登录页，请用微信扫码并在手机上确认登录。",
+                    "weibo" => "已打开本机内置浏览器窗口并进入微博登录页，可直接在窗口中扫码，也可扫描上方二维码。",
                     _ => "请使用对应平台 App 扫码登录。",
                 };
                 view! {
@@ -2151,9 +2528,9 @@ fn QrModal() -> impl IntoView {
                                 <div class="modal-head-main">
                                     <span class="platform-mark" style=format!("background:{}", platform_color(&t.platform))>{platform_icon(&t.platform)}</span>
                                     <div>
-                                        <div class="modal-kicker">"QR LOGIN"</div>
-                                        <div class="modal-title">{format!("登录{platform}")}</div>
-                                        <div class="modal-sub">{format!("本地账号别名：{}", t.account_name)}</div>
+                                        <div class="modal-kicker">"EMBEDDED BROWSER LOGIN"</div>
+                                        <div class="modal-title">{format!("登录{}", platform)}</div>
+                                        <div class="modal-sub">{format!("本地账号别名：{} · 内置浏览器已打开", t.account_name)}</div>
                                     </div>
                                 </div>
                                 <button class="icon-btn" title="关闭" on:click=close><Icon name="close"/></button>
@@ -2499,7 +2876,7 @@ fn SettingsView() -> impl IntoView {
                     <label class="setting-row">
                         <div>
                             <div class="setting-name">"无头浏览器（Headless）"</div>
-                            <div class="setting-desc">"真实模式下不显示 Chromium 窗口；遇到需要人工查看页面时可关闭。"</div>
+                            <div class="setting-desc">"真实模式下发布/检测不显示 Chromium 窗口；登录时始终打开内置浏览器窗口，便于直接查看登录页与后续账号资产。"</div>
                         </div>
                         <input class="switch" type="checkbox" prop:checked=move || ctx.settings.get().headless on:change=toggle_headless />
                     </label>

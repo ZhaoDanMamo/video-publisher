@@ -443,6 +443,26 @@ pub struct Task {
     pub updated_at: String,
 }
 
+/// 平台账号下的一件已发布作品（用于作品资产列表与撤销发布）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformWork {
+    #[serde(default)]
+    pub work_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub publish_time: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub status_state: Option<String>,
+}
+
 /// 从视频中抓取的一帧候选封面（含 3:4 竖版与 4:3 横版裁剪文件，以及用于界面展示的缩略图 data URL）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

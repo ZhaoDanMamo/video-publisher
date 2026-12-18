@@ -126,6 +126,28 @@ async fn task_refresh_status(state: tauri::State<'_, Arc<Core>>, id: String) -> 
 }
 
 #[tauri::command]
+async fn works_list(
+    state: tauri::State<'_, Arc<Core>>,
+    platform: String,
+    account_id: String,
+) -> AppResult<Vec<PlatformWork>> {
+    let core = Arc::clone(state.inner());
+    core.works_list(&platform, &account_id).await
+}
+
+#[tauri::command]
+async fn work_delete(
+    state: tauri::State<'_, Arc<Core>>,
+    platform: String,
+    account_id: String,
+    work_id: String,
+    title: String,
+) -> AppResult<Value> {
+    let core = Arc::clone(state.inner());
+    core.work_delete(&platform, &account_id, &work_id, &title).await
+}
+
+#[tauri::command]
 fn settings_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<Settings> {
     state.get_settings()
 }
@@ -256,6 +278,8 @@ pub fn run_app() {
             task_retry,
             task_submit_sms_code,
             task_refresh_status,
+            works_list,
+            work_delete,
             settings_get,
             settings_update,
             worker_ping,

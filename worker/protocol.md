@@ -8,7 +8,7 @@
 ## 调用方式
 
 ```bash
-<python> worker/worker.py <ping|login|check|publish|status> [--fake]
+<python> worker/worker.py <ping|login|check|publish|status|works> [--fake]
 ```
 
 环境变量：
@@ -64,6 +64,8 @@
 - 真实发布时 `publish_status.py` 注册浏览器上下文关闭前钩子：在提交成功、关闭浏览器前扫描当前管理页/发布结果页的可见状态文本（优先按作品标题定位到对应卡片），并在 `result.data.publishStatus` 中返回 `published` / `reviewing` / `submitted` / `failed` / `draft`。
 - Rust 不改变任务状态（仍为 `success` 表示提交动作完成），但前端任务中心会根据 `result.publishStatus.state` 显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标；任务消息也使用对应文案。
 - 已完成任务可调用 `status` 回查：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；微博暂不支持自动回查，返回错误提示到平台后台查看。
+- `login` 请求由 Rust 固定传 `"headless": false`：登录时始终打开可见的本机 Chromium 内置浏览器窗口进入平台真实登录页，扫码可在浏览器窗口或应用二维码弹窗完成，登录成功后关闭浏览器并保存持久化档案与加密 Cookie。
+- `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,workType,status,statusState}]`）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。
 
 ## 平台键
 

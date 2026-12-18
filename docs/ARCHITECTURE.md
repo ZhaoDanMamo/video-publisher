@@ -54,6 +54,11 @@
 13. **发布状态回显与平滑进度**：
     - 状态回显：`worker/publish_status.py` 通过 `browser_profiles` 的上下文关闭前钩子，在发布成功关闭浏览器前扫描当前管理/结果页（优先按标题定位作品卡片，只取可见文本，避免隐藏模板误判），将 `publishStatus {state,label,raw,checkedAt}` 写入 `result.data`。任务状态仍为 `success`（提交动作完成），前端从 `result.publishStatus.state` 映射徽标「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」，任务消息同步为对应文案。已完成任务点击「刷新状态」调用新 Tauri 命令 `task_refresh_status` → Rust `Core::task_refresh_status` → worker `status` 子命令打开平台作品管理页按标题重新扫描（抖音/快手/视频号；微博暂不支持自动回查）。
     - 平滑进度：`worker/progress.py` 的 `ProgressTracker` 每 0.55s 小步推进但受当前阶段上限约束，并通过 loguru sink 把上游日志关键字映射到阶段（启动浏览器/校验/打开页面/上传/填写信息/声明/合集/封面/提交/平台已接收）；Rust 进度解析支持浮点并四舍五入为整数入库；前端任务/账号轮询由 1500ms 缩短至 600ms，任务列表 `<For>` 改为按 task id 复用 `TaskRow`（内部响应式更新）使 `.progress-bar` 的 `width 0.55s linear` 过渡持续生效，避免大段跳动。
+14. **内置浏览器登录与作品资产/撤销**：
+    - 登录：`Core::login_start` 固定以 `headless=false` 调起 worker `login`，即打开本机 patchright Chromium 可见窗口直达平台真实登录页（同时仍提取二维码到应用弹窗）；扫码成功后关闭浏览器，Cookie/浏览器档案持久化到账号专属目录。
+    - 作品资产：`worker/works.py`（worker 方法 `works`，`action=list/delete`）复用同一持久化档案打开作品管理页；抖音通过页内 `fetch('/janus/douyin/creator/pc/work_list')`，快手拦截 `photo/list` 响应，视频号拦截 `mmfinderassistant-bin/post/post_list` 响应，解析为 `PlatformWork {workId,title,publishTime,url,workType,status,statusState}`；状态通过 `publish_status._scan_page` 尽力补充。
+    - 撤销发布：`Core::work_delete` → worker `works/delete` 按标题在管理页标记作品卡片（`_MARK_CARD_JS` 优先选择包含交互元素的卡片，多个同名作品会 fail-safe 拒绝），尝试勾选复选框批量删除（快手）或「…」触发器菜单 → 删除 → 确认弹窗（`_FIND_TEXT_JS` / `_FIND_CONFIRM_JS` 只匹配可见元素），随后重新拉取列表确认作品消失；任一步无法确认都会报错且不重复删除。
+    - 前端新增「作品资产」页（`View::Assets`、`AssetsView`）：平台 Tab、账号选择、读取作品、列表展示标题/时间/状态/ID、二次确认后删除并刷新列表；微博明确提示暂未适配。发布页提交按钮移入固定底部悬浮 Dock（`.publish-dock`，`position: fixed`）并给页面预留底部空间，滚动时始终可见。
 
 ## 平台映射
 

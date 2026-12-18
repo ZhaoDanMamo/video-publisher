@@ -151,7 +151,9 @@ impl Core {
             "platform": platform,
             "accountId": account_id.clone(),
             "accountName": account_name,
-            "headless": settings.headless,
+            // 登录始终打开可见的内置 Chromium 浏览器窗口：用户可直接在真实平台登录页扫码，
+            // 也便于确认登录页面状态；发布/检测仍遵循设置里的无头模式。
+            "headless": false,
         });
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
@@ -1095,6 +1097,108 @@ impl Core {
         self.task_get(id)
     }
 
+    /// 读取账号在平台的作品资产列表（抖音 / 快手 / 视频号；微博暂未适配）。
+    pub async fn works_list(self: &Arc<Self>, platform: &str, account_id: &str) -> AppResult<Vec<PlatformWork>> {
+        if !is_valid_platform(platform) {
+            return Err(AppError::Msg(format!("不支持的平台：{platform}")));
+        }
+        if platform == "weibo" {
+            return Err(AppError::Msg("微博账号资产管理与撤销发布暂未适配，请到微博后台处理".into()));
+        }
+        let settings = self.get_settings()?;
+        if settings.fake_mode {
+            return Err(AppError::Msg("演练模式不支持读取真实平台作品".into()));
+        }
+        let (account, cookie_path) = self.prepare_cookie_file(account_id)?;
+        if account.platform != platform {
+            return Err(AppError::Msg("账号与平台不匹配".into()));
+        }
+        if cookie_path.is_none() {
+            return Err(AppError::Msg("账号未登录，请先完成扫码登录".into()));
+        }
+        let payload = json!({
+            "action": "list",
+            "platform": account.platform,
+            "accountId": account.id,
+            "accountName": account.account_name,
+            "headless": settings.headless,
+        });
+        let outcome = self
+            .run_worker_json("works", &payload, &settings, Duration::from_secs(180))
+            .await;
+        self.reseal_cookie(account_id);
+        self.cleanup_cookie_file(account_id);
+        let (ok, message, data) = outcome?;
+        if !ok {
+            return Err(AppError::Msg(if message.trim().is_empty() {
+                "读取作品列表失败".into()
+            } else {
+                message
+            }));
+        }
+        let works_value = data
+            .as_ref()
+            .and_then(|d| d.get("works"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        serde_json::from_value(works_value)
+            .map_err(|e| AppError::Msg(format!("解析作品列表失败：{e}")))
+    }
+
+    /// 撤销并删除账号下指定作品（按标题 / 作品 ID 定位，删除后重新拉取列表确认）。
+    pub async fn work_delete(
+        self: &Arc<Self>,
+        platform: &str,
+        account_id: &str,
+        work_id: &str,
+        title: &str,
+    ) -> AppResult<Value> {
+        if !is_valid_platform(platform) {
+            return Err(AppError::Msg(format!("不支持的平台：{platform}")));
+        }
+        if platform == "weibo" {
+            return Err(AppError::Msg("微博账号资产管理与撤销发布暂未适配，请到微博后台处理".into()));
+        }
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(AppError::Msg("缺少要删除的作品标题".into()));
+        }
+        let settings = self.get_settings()?;
+        if settings.fake_mode {
+            return Err(AppError::Msg("演练模式不支持删除真实平台作品".into()));
+        }
+        let (account, cookie_path) = self.prepare_cookie_file(account_id)?;
+        if account.platform != platform {
+            return Err(AppError::Msg("账号与平台不匹配".into()));
+        }
+        if cookie_path.is_none() {
+            return Err(AppError::Msg("账号未登录，请先完成扫码登录".into()));
+        }
+        let payload = json!({
+            "action": "delete",
+            "platform": account.platform,
+            "accountId": account.id,
+            "accountName": account.account_name,
+            "headless": settings.headless,
+            "workId": work_id.trim(),
+            "title": title,
+        });
+        let outcome = self
+            .run_worker_json("works", &payload, &settings, Duration::from_secs(180))
+            .await;
+        self.reseal_cookie(account_id);
+        self.cleanup_cookie_file(account_id);
+        let (ok, message, data) = outcome?;
+        if !ok {
+            return Err(AppError::Msg(if message.trim().is_empty() {
+                "删除作品失败".into()
+            } else {
+                message
+            }));
+        }
+        Ok(data.unwrap_or_else(|| json!({ "deleted": true })))
+    }
+
     pub fn task_retry(self: &Arc<Self>, id: &str) -> AppResult<Task> {
         let task = self.task_get(id)?;
         if matches!(task.status.as_str(), "queued" | "running") {
@@ -1520,6 +1624,28 @@ mod tests {
         };
         let err = core.task_refresh_status(&wb.id).await.unwrap_err().to_string();
         assert!(err.contains("微博暂不支持"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn works_validation_errors() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-works-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        core.update_settings(Settings { fake_mode: true, headless: true, max_history: 50 }).unwrap();
+
+        let err = core.works_list("douyin", "acc_x").await.unwrap_err().to_string();
+        assert!(err.contains("演练模式"), "unexpected error: {err}");
+        let err = core.works_list("weibo", "acc_x").await.unwrap_err().to_string();
+        assert!(err.contains("暂未适配"), "unexpected error: {err}");
+        let err = core.work_delete("kuaishou", "acc_x", "w1", "  ").await.unwrap_err().to_string();
+        assert!(err.contains("缺少要删除的作品标题"), "unexpected error: {err}");
+
+        core.update_settings(Settings { fake_mode: false, headless: true, max_history: 50 }).unwrap();
+        let err = core.work_delete("weibo", "acc_x", "w1", "标题").await.unwrap_err().to_string();
+        assert!(err.contains("暂未适配"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

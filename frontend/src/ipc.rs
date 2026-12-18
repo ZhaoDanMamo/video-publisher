@@ -143,6 +143,18 @@ pub struct Task {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlatformWork {
+    pub work_id: String,
+    pub title: String,
+    pub publish_time: String,
+    pub url: Option<String>,
+    pub work_type: Option<String>,
+    pub status: Option<String>,
+    pub status_state: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VideoFrame {
     pub index: usize,
     pub time: f64,
@@ -282,4 +294,21 @@ pub async fn allow_asset_file(path: &str) -> Result<(), String> {
 
 pub async fn refresh_task_status(id: &str) -> Result<Task, String> {
     invoke("task_refresh_status", json!({ "id": id })).await
+}
+
+pub async fn fetch_works(platform: &str, account_id: &str) -> Result<Vec<PlatformWork>, String> {
+    invoke("works_list", json!({ "platform": platform, "accountId": account_id })).await
+}
+
+pub async fn delete_work(
+    platform: &str,
+    account_id: &str,
+    work_id: &str,
+    title: &str,
+) -> Result<Value, String> {
+    invoke(
+        "work_delete",
+        json!({ "platform": platform, "accountId": account_id, "workId": work_id, "title": title }),
+    )
+    .await
 }

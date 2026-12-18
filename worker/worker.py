@@ -630,6 +630,62 @@ async def _real_status(req: dict[str, Any]) -> None:
     )
 
 
+async def _real_works(req: dict[str, Any]) -> None:
+    """读取账号作品资产（action=list）或撤销/删除指定作品（action=delete）。"""
+    platform = str(req.get("platform") or "")
+    action = str(req.get("action") or "list").strip().lower()
+    account_name = str(req.get("accountName") or "")
+    headless = bool(req.get("headless", True))
+    label = PLATFORM_LABELS.get(platform, platform)
+    if platform == "weibo":
+        emit_result(False, "微博账号资产管理与撤销发布暂未适配，请到微博后台处理")
+        return
+    if platform not in ("douyin", "kuaishou", "tencent"):
+        emit_result(False, f"不支持的平台：{platform}")
+        return
+    cookie_file = account_cookie_file(platform, account_name)
+    if not cookie_file.is_file():
+        emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
+        return
+    ensure_upstream_on_path()
+    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
+    from works import delete_work, list_works
+
+    if action == "list":
+        emit_status(f"正在读取{label}账号作品列表…")
+        try:
+            items = await list_works(platform, headless=headless, cookie_file=cookie_file, limit=30)
+        except Exception as exc:  # noqa: BLE001
+            emit_result(False, f"读取{label}作品列表失败：{exc}")
+            return
+        emit_result(
+            True,
+            f"已读取 {len(items)} 个{label}作品",
+            {"works": items, "platform": platform, "checkedAt": now_iso()},
+        )
+    elif action == "delete":
+        title = str(req.get("title") or "").strip()
+        work_id = str(req.get("workId") or "").strip()
+        if not title:
+            emit_result(False, "缺少要删除的作品标题")
+            return
+        emit_status(f"正在{label}撤销并删除作品「{title}」…")
+        try:
+            result = await delete_work(
+                platform,
+                title,
+                work_id=work_id,
+                headless=headless,
+                cookie_file=cookie_file,
+            )
+        except Exception as exc:  # noqa: BLE001
+            emit_result(False, f"删除{label}作品失败：{exc}")
+            return
+        emit_result(True, f"已撤销并删除{label}作品「{title}」", result)
+    else:
+        emit_result(False, f"未知作品操作：{action}")
+
+
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
@@ -667,6 +723,8 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
             await _fake_publish(req)
         elif method == "status":
             emit_result(False, "演练模式不支持刷新平台状态")
+        elif method == "works":
+            emit_result(False, "演练模式不支持读取或删除真实平台作品")
         else:
             emit_result(False, f"未知操作：{method}")
         return
@@ -678,13 +736,15 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
         await _real_publish(req)
     elif method == "status":
         await _real_status(req)
+    elif method == "works":
+        await _real_works(req)
     else:
         emit_result(False, f"未知操作：{method}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Video Publisher automation worker")
-    parser.add_argument("method", choices=["ping", "login", "check", "publish", "status"])
+    parser.add_argument("method", choices=["ping", "login", "check", "publish", "status", "works"])
     parser.add_argument("--fake", action="store_true", help="演练模式：不访问真实平台")
     args = parser.parse_args(argv)
     fake = args.fake or os.environ.get("VIDEO_PUBLISHER_FAKE") == "1"

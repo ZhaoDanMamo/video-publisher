@@ -214,12 +214,94 @@ async def test_publish_status_scan(tmp: Path) -> None:
     print("publish status scan + progress tracker smoke -> OK")
 
 
+def test_works_parsers() -> None:
+    from works import _parse_douyin_items, _parse_kuaishou_items, _parse_tencent_items
+
+    douyin = _parse_douyin_items(
+        [
+            {"aweme_id": "7001", "desc": "生日原创", "create_time": 1700000000},
+            {"aweme_id": "7002", "desc": "图集", "images": [{"url": "x"}]},
+        ]
+    )
+    assert len(douyin) == 1 and douyin[0]["workId"] == "7001" and douyin[0]["title"] == "生日原创", douyin
+
+    kuaishou = _parse_kuaishou_items(
+        [
+            {"workId": "ks1", "title": "快手作品", "uploadTime": 1700000000000, "showDuration": True},
+            {"workId": "ks2", "title": "图集", "showDuration": False},
+        ]
+    )
+    assert len(kuaishou) == 1 and kuaishou[0]["workId"] == "ks1" and kuaishou[0]["title"] == "快手作品", kuaishou
+
+    tencent = _parse_tencent_items(
+        [{"objectId": "ex1", "desc": {"description": "视频号   作品"}, "createTime": 1700000000}]
+    )
+    assert len(tencent) == 1 and tencent[0]["workId"] == "ex1" and tencent[0]["title"] == "视频号 作品", tencent
+    print("works parsers smoke -> OK")
+
+
+async def test_works_helpers(tmp: Path) -> None:
+    import browser_profiles
+    import works
+
+    profile = browser_profiles.profile_dir_for(tmp, "douyin", "demo", "acc_works_smoke")
+    browser_profiles.apply_persistent_profile(profile)
+    from patchright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True, channel="chromium", args=["--no-sandbox"])
+        context = await browser.new_context()
+        page = await context.new_page()
+        html = """
+        <html><body>
+          <div class="work-list">
+            <div class="work-item">
+              <div class="work-title">生日原创</div>
+              <div class="work-actions"><button class="more-btn">...</button></div>
+            </div>
+            <div class="work-item">
+              <div class="work-title">旧作品</div>
+              <div class="work-actions"><button class="more-btn">...</button></div>
+            </div>
+          </div>
+          <div class="menu" style="position:fixed;left:10px;top:10px;display:none"><button>删除</button></div>
+        </body></html>
+        """
+        await page.route(
+            "https://example.test/manage",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="text/html; charset=utf-8",
+                body=html.encode("utf-8"),
+            ),
+        )
+        await page.goto("https://example.test/manage", wait_until="domcontentloaded")
+        res = await page.evaluate(works._MARK_CARD_JS, {"title": "生日原创"})
+        assert res and res.get("ok"), res
+        triggers = await page.evaluate(works._MARK_TRIGGERS_JS)
+        assert triggers and int(triggers) >= 1, triggers
+        # 可见文本查找：隐藏菜单里的“删除”不应被找到
+        found_hidden = await page.evaluate(
+            works._FIND_TEXT_JS, {"texts": ["删除"], "rootSel": "body", "excludeSel": "", "prefer": ""}
+        )
+        assert not found_hidden, found_hidden
+        await page.evaluate("() => { document.querySelector('.menu').style.display = 'block'; }")
+        found = await page.evaluate(
+            works._FIND_TEXT_JS, {"texts": ["删除"], "rootSel": "body", "excludeSel": "", "prefer": ""}
+        )
+        assert found, found
+        await browser.close()
+    print("works UI helper smoke -> OK")
+
+
 async def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="vp-worker-smoke-"))
     try:
         await test_persistent_profile(tmp)
         await test_sms_hook(tmp)
         await test_publish_status_scan(tmp)
+        await test_works_helpers(tmp)
+        test_works_parsers()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("WORKER_SMOKE_OK")
