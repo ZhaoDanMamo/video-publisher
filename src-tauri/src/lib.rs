@@ -80,9 +80,12 @@ fn account_delete(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<(
     state.delete_account(&id)
 }
 
+// 注意：凡内部调用 `Core::spawn_task`（依赖 Tokio runtime 上下文）的命令必须是 async fn，
+// 否则 Tauri 会在主线程同步执行，`tokio::spawn` 会 panic 导致应用崩溃。
 #[tauri::command]
-fn publish_submit(state: tauri::State<'_, Arc<Core>>, request: PublishRequest) -> AppResult<PublishResult> {
-    state.inner().publish_submit(request)
+async fn publish_submit(state: tauri::State<'_, Arc<Core>>, request: PublishRequest) -> AppResult<PublishResult> {
+    let core = Arc::clone(state.inner());
+    core.publish_submit(request)
 }
 
 #[tauri::command]
@@ -106,8 +109,9 @@ fn task_cancel(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task
 }
 
 #[tauri::command]
-fn task_retry(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
-    state.inner().task_retry(&id)
+async fn task_retry(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
+    let core = Arc::clone(state.inner());
+    core.task_retry(&id)
 }
 
 #[tauri::command]

@@ -103,7 +103,7 @@ scripts/test.sh
 ```
 
 包含：
-- `cargo test -p video-publisher --lib`：11 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除）。
+- `cargo test -p video-publisher --lib`：12 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除；以及 `spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试）。
 - 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`（含四平台 `declaration` 选项与原创/转载/AI 预设、视频号原创能力、微博封面必填）、`account_list`、参数错误处理、`task_list`、`publish_history`。
 
 单独运行 worker 演练冒烟：

@@ -574,17 +574,27 @@ impl Core {
             };
             task_ids.push(task.id.clone());
             if req.auto_start {
-                self.spawn_task(task.id);
+                if let Err(e) = self.spawn_task(task.id.clone()) {
+                    self.fail_task(&task.id, Some(0), &format!("无法启动任务调度：{e}"));
+                    return Err(e);
+                }
             }
         }
         Ok(PublishResult { task_ids })
     }
 
-    pub fn spawn_task(self: &Arc<Self>, task_id: String) {
+    pub fn spawn_task(self: &Arc<Self>, task_id: String) -> AppResult<()> {
+        // 必须在 Tokio 运行时上下文中调用（例如 Tauri async command 或 MCP 的 rt.block_on 内）。
+        // 之前的实现直接 `tokio::spawn`，当从同步 Tauri command（主线程）调用时会在
+        // `tokio::task::spawn` 内部 panic（TryCurrentError），导致整个桌面应用 SIGABRT 崩溃。
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            AppError::Msg("任务调度器未在异步运行时上下文中（内部错误：spawn_task 必须在 Tokio runtime 内调用）".into())
+        })?;
         let core = Arc::clone(self);
-        tokio::spawn(async move {
+        handle.spawn(async move {
             core.run_task(task_id).await;
         });
+        Ok(())
     }
 
     async fn run_task(self: Arc<Self>, task_id: String) {
@@ -776,7 +786,10 @@ impl Core {
             let conn = self.db.lock().unwrap();
             db::reset_task_for_retry(&conn, id)?;
         }
-        self.spawn_task(id.to_string());
+        if let Err(e) = self.spawn_task(id.to_string()) {
+            self.fail_task(id, Some(0), &format!("无法启动任务调度：{e}"));
+            return Err(e);
+        }
         self.task_get(id)
     }
 
@@ -1110,6 +1123,35 @@ mod tests {
         core.delete_account(&accounts[0].id).unwrap();
         core.delete_account(&wb.id).unwrap();
         assert!(core.list_accounts().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：桌面端同步 Tauri command 曾在主线程调用 Core::publish_submit / task_retry，
+    /// 触发 `tokio::spawn` 的 TryCurrentError panic（SIGABRT）。Core 层现在必须返回可读错误而非 panic。
+    #[test]
+    fn spawn_task_outside_runtime_returns_error_instead_of_panicking() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-spawn-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+
+        let err = core.spawn_task("task_x".into()).unwrap_err().to_string();
+        assert!(err.contains("Tokio runtime"), "unexpected error: {err}");
+
+        let task = {
+            let conn = core.db.lock().unwrap();
+            db::create_task(&conn, "douyin", "acc_x", "tester", "标题", "{}").unwrap()
+        };
+        {
+            let conn = core.db.lock().unwrap();
+            db::update_task(&conn, &task.id, Some("failed"), Some(0), Some("失败"), None).unwrap();
+        }
+        let err = core.task_retry(&task.id).unwrap_err().to_string();
+        assert!(err.contains("Tokio runtime"), "unexpected error: {err}");
+        let after = core.task_get(&task.id).unwrap();
+        assert_eq!(after.status, "failed");
+        assert!(after.message.contains("无法启动任务调度"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

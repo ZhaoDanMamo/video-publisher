@@ -7,7 +7,7 @@
 - [x] 前端 WASM 构建：`frontend` → `dist`（Trunk 0.22 + wasm-bindgen 0.2.130）。
 - [x] Tauri debug `.app` 构建：`VideoPublisher.app`（ad-hoc 本地运行，不需要 Apple 开发者账号）。
 - [x] GUI 启动冒烟：进程存活、SQLite 初始化、前端 WASM 通过 Tauri IPC 成功调用 `platform_list` 与 `app_info`。
-- [x] Rust 单测：11 项全部通过（见 `scripts/test.sh`）。
+- [x] Rust 单测：12 项全部通过（见 `scripts/test.sh`，含 `spawn_task` 运行时上下文回归测试：无 Tokio runtime 时返回错误而非 panic）。
 - [x] Core 演练端到端：扫码登录 → 二维码事件 → Cookie 加密入库并删除明文 → 登录态检查 → 标题/平台/定时校验 → 声明选项校验（非法值拒绝）→ 发布任务队列 → worker 进度事件 → 成功结果（含声明字段回显）→ 微博封面必填校验 → 历史 → 删除账号。
 - [x] 作品类型/声明元数据：`platform_list` 返回四平台 `declaration`（抖音 6 项自主声明、快手 5 项作者声明、视频号 7 项视频标注 + 原创声明/原创类型/转载来源/拍摄信息、微博视频类型 + 6 项内容声明 + 4 项补充声明）及原创/转载/AI 三套预设；单测校验选项自洽。
 - [x] 前端声明交互：顶部“作品类型（一键套用四平台）”原创/转载/AI 生成按钮；每平台卡片内独立控件（微博视频类型分段按钮、视频号原创开关/原创类型/转载来源/拍摄日期与地点条件字段、微博补充声明）；提交前校验并按新字段组装请求。
