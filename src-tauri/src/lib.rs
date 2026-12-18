@@ -1,12 +1,14 @@
 pub mod core;
 pub mod crypto;
 pub mod db;
+pub mod embedded;
 pub mod error;
 pub mod mcp;
 pub mod models;
 pub mod worker;
 
 use crate::core::Core;
+use crate::embedded::EmbeddedState;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use serde_json::Value;
@@ -76,8 +78,84 @@ async fn account_check(state: tauri::State<'_, Arc<Core>>, id: String) -> AppRes
 }
 
 #[tauri::command]
-fn account_delete(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<()> {
-    state.delete_account(&id)
+async fn account_delete(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    state: tauri::State<'_, Arc<Core>>,
+    id: String,
+) -> AppResult<()> {
+    let core = Arc::clone(state.inner());
+    let platform = core.get_account(&id).ok().map(|a| a.platform);
+    embedded::close_if_account(&app, &embedded_state, &id);
+    core.delete_account(&id)?;
+    if let Some(platform) = platform {
+        embedded::remove_profile(&app, &platform, &id).await;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 账号矩阵内嵌浏览器（真实子 WebView）
+// ---------------------------------------------------------------------------
+#[tauri::command]
+async fn embedded_open(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    state: tauri::State<'_, Arc<Core>>,
+    platform: String,
+    account_id: Option<String>,
+    fresh_login: bool,
+    bounds: EmbeddedBounds,
+) -> AppResult<EmbeddedStatus> {
+    let core = Arc::clone(state.inner());
+    embedded::open(
+        &app,
+        &core,
+        &embedded_state,
+        &platform,
+        account_id,
+        fresh_login,
+        bounds,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn embedded_status(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    state: tauri::State<'_, Arc<Core>>,
+) -> AppResult<EmbeddedStatus> {
+    let core = Arc::clone(state.inner());
+    embedded::status(&app, &core, &embedded_state).await
+}
+
+#[tauri::command]
+fn embedded_set_bounds(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    bounds: EmbeddedBounds,
+) -> AppResult<()> {
+    embedded::set_bounds(&app, &embedded_state, bounds)
+}
+
+#[tauri::command]
+fn embedded_action(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    action: String,
+) -> AppResult<()> {
+    embedded::action(&app, &embedded_state, &action)
+}
+
+#[tauri::command]
+async fn embedded_close(
+    app: tauri::AppHandle,
+    embedded_state: tauri::State<'_, EmbeddedState>,
+    state: tauri::State<'_, Arc<Core>>,
+) -> AppResult<()> {
+    let core = Arc::clone(state.inner());
+    embedded::close(&app, &core, &embedded_state).await
 }
 
 // 注意：凡内部调用 `Core::spawn_task`（依赖 Tokio runtime 上下文）的命令必须是 async fn，
@@ -260,6 +338,7 @@ pub fn run_app() {
             let data_dir = default_data_dir();
             let core = Core::new(data_dir)?;
             app.manage(core);
+            app.manage(EmbeddedState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -270,6 +349,11 @@ pub fn run_app() {
             account_login_cancel,
             account_check,
             account_delete,
+            embedded_open,
+            embedded_status,
+            embedded_set_bounds,
+            embedded_action,
+            embedded_close,
             publish_submit,
             task_list,
             history_list,

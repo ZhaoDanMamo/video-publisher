@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = ["protocol-asset"] }
+tauri = { version = "2.13", features = ["protocol-asset", "unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -33,3 +33,11 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
+
+# 内嵌浏览器需要在 macOS 上直接操作 WKWebView 的 WKHTTPCookieStore，
+# 以保留 Domain=.douyin.com 这类带前导点的域 Cookie（Tauri 的 set_cookie 会丢失前导点）。
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSHTTPCookie", "NSDictionary", "NSArray", "NSString", "NSDate", "NSURL", "NSObject"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKHTTPCookieStore", "WKWebsiteDataStore", "WKWebViewConfiguration", "block2", "objc2-app-kit"] }

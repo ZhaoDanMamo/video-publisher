@@ -64,7 +64,8 @@
 - 真实发布时 `publish_status.py` 注册浏览器上下文关闭前钩子：在提交成功、关闭浏览器前扫描当前管理页/发布结果页的可见状态文本（优先按作品标题定位到对应卡片），并在 `result.data.publishStatus` 中返回 `published` / `reviewing` / `submitted` / `failed` / `draft`。
 - Rust 不改变任务状态（仍为 `success` 表示提交动作完成），但前端任务中心会根据 `result.publishStatus.state` 显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标；任务消息也使用对应文案。
 - 已完成任务可调用 `status` 回查：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；微博暂不支持自动回查，返回错误提示到平台后台查看。
-- `login` 请求按设置里的 `headless` 运行，worker 在平台真实登录页提取二维码并通过 `qr` 事件推送到桌面端；账号矩阵右侧的「内置浏览器视图」实时展示二维码，扫码成功后自动切换为该账号的用户信息与作品资产。
+- 桌面端账号矩阵不经过 worker 登录：由 Tauri 后端 `src-tauri/src/embedded.rs` 在应用内创建真实子 WKWebView 加载平台官方登录/管理页；登录成功后由 Rust 将 WKWebView 的 Cookie 与 localStorage 整理成 Playwright `storage_state` 格式（`{cookies:[{name,value,domain,path,expires,httpOnly,secure,sameSite}], origins:[{origin,localStorage:[{name,value}]}]}`）加密写入数据库，并在 worker 运行时解密为 `cookies/{platform}_{alias}.json` 种子；域 Cookie 保留 `.douyin.com` 这类前导点。
+- worker `login` 请求（`account_login_start` 备用接口 / CLI）仍保留：按设置里的 `headless` 运行，在平台真实登录页提取二维码并通过 `qr` 事件推送；生成的同一 storage_state 格式 Cookie 文件由 Rust 加密入库。
 - `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,workType,status,statusState}]`）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。
 
 ## 平台键

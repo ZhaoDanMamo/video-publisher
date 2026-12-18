@@ -195,15 +195,41 @@ impl Default for Settings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LoginTicket {
-    pub login_id: String,
+pub struct EmbeddedBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedStatus {
+    pub active: bool,
     pub platform: String,
-    pub account_name: String,
-    pub account_id: Option<String>,
-    pub status: String,
+    pub account_id: String,
+    pub pending_login: bool,
+    pub logged_in: bool,
+    pub url: String,
+    pub title: String,
+    pub saved_now: bool,
     pub message: String,
-    pub qr_data_url: Option<String>,
-    pub progress: i64,
+}
+
+impl Default for EmbeddedStatus {
+    fn default() -> Self {
+        Self {
+            active: false,
+            platform: String::new(),
+            account_id: String::new(),
+            pending_login: false,
+            logged_in: false,
+            url: String::new(),
+            title: String::new(),
+            saved_now: false,
+            message: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,18 +274,6 @@ pub async fn pick_file(kind: &str) -> Result<Option<String>, String> {
     invoke("pick_file", json!({ "kind": kind })).await
 }
 
-pub async fn start_login(platform: &str) -> Result<LoginTicket, String> {
-    invoke("account_login_start", json!({ "platform": platform })).await
-}
-
-pub async fn login_status(login_id: &str) -> Result<LoginTicket, String> {
-    invoke("account_login_status", json!({ "loginId": login_id })).await
-}
-
-pub async fn login_cancel(login_id: &str) -> Result<LoginTicket, String> {
-    invoke("account_login_cancel", json!({ "loginId": login_id })).await
-}
-
 pub async fn check_account(id: &str) -> Result<Account, String> {
     invoke("account_check", json!({ "id": id })).await
 }
@@ -298,6 +312,40 @@ pub async fn refresh_task_status(id: &str) -> Result<Task, String> {
 
 pub async fn fetch_works(platform: &str, account_id: &str) -> Result<Vec<PlatformWork>, String> {
     invoke("works_list", json!({ "platform": platform, "accountId": account_id })).await
+}
+
+pub async fn embedded_open(
+    platform: &str,
+    account_id: Option<&str>,
+    fresh_login: bool,
+    bounds: &EmbeddedBounds,
+) -> Result<EmbeddedStatus, String> {
+    invoke(
+        "embedded_open",
+        json!({
+            "platform": platform,
+            "accountId": account_id,
+            "freshLogin": fresh_login,
+            "bounds": bounds,
+        }),
+    )
+    .await
+}
+
+pub async fn embedded_status() -> Result<EmbeddedStatus, String> {
+    invoke("embedded_status", json!({})).await
+}
+
+pub async fn embedded_set_bounds(bounds: &EmbeddedBounds) -> Result<(), String> {
+    invoke("embedded_set_bounds", json!({ "bounds": bounds })).await
+}
+
+pub async fn embedded_action(action: &str) -> Result<(), String> {
+    invoke("embedded_action", json!({ "action": action })).await
+}
+
+pub async fn embedded_close() -> Result<(), String> {
+    invoke("embedded_close", json!({})).await
 }
 
 pub async fn delete_work(

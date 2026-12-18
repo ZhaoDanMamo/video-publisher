@@ -1324,13 +1324,13 @@ impl Core {
     }
 }
 
-fn sanitize_account_name(name: &str) -> String {
+pub(crate) fn sanitize_account_name(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
         .collect()
 }
 
-fn relative_cookie_name(platform: &str, account_name: &str) -> String {
+pub(crate) fn relative_cookie_name(platform: &str, account_name: &str) -> String {
     format!("{platform}_{}.json", sanitize_account_name(account_name))
 }
 

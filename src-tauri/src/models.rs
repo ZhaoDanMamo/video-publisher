@@ -593,6 +593,33 @@ pub struct LoginTicket {
     pub progress: i64,
 }
 
+/// 账号矩阵右侧内嵌浏览器视口在窗口客户区中的逻辑坐标（CSS 像素）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 内嵌平台浏览器（子 WebView）的实时状态。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedStatus {
+    pub active: bool,
+    pub platform: String,
+    pub account_id: String,
+    /// 尚未落库的新扫码账号（登录成功后转为 false 并写入数据库）。
+    pub pending_login: bool,
+    pub logged_in: bool,
+    pub url: String,
+    pub title: String,
+    /// 本次状态轮询刚刚把登录态同步进数据库（前端据此提示并刷新账号列表）。
+    pub saved_now: bool,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {

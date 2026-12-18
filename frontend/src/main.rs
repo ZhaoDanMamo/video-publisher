@@ -3,6 +3,8 @@ mod ipc;
 use ipc::*;
 use leptos::prelude::*;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,7 +32,6 @@ struct AppCtx {
     settings: RwSignal<Settings>,
     info: RwSignal<Option<Value>>,
     toast: RwSignal<Option<Toast>>,
-    login: RwSignal<Option<LoginTicket>>,
 }
 
 fn platform_label(id: &str) -> &'static str {
@@ -140,18 +141,6 @@ fn work_status_badge(work: &PlatformWork) -> (String, &'static str) {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| default_label.to_string());
     (label, class)
-}
-
-fn login_status_label(status: &str) -> &'static str {
-    match status {
-        "starting" => "启动中",
-        "waiting_scan" => "等待扫码",
-        "scanned" => "已扫码，请确认",
-        "success" => "登录成功",
-        "failed" => "登录失败",
-        "cancelled" => "已取消",
-        _ => "处理中",
-    }
 }
 
 fn file_name(path: &str) -> String {
@@ -479,6 +468,26 @@ fn Icon(#[prop(into)] name: String) -> impl IntoView {
                 <rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>
             </svg>
         }.into_any(),
+        "back" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+            </svg>
+        }.into_any(),
+        "forward" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m9 18 6-6-6-6"/>
+            </svg>
+        }.into_any(),
+        "home" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/>
+            </svg>
+        }.into_any(),
+        "trash" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>
+            </svg>
+        }.into_any(),
         _ => view! {
             <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <circle cx="12" cy="12" r="8"/>
@@ -498,7 +507,6 @@ fn App() -> impl IntoView {
         settings: RwSignal::new(Settings::default()),
         info: RwSignal::new(None),
         toast: RwSignal::new(None),
-        login: RwSignal::new(None),
     };
     provide_context(ctx);
 
@@ -546,36 +554,6 @@ fn App() -> impl IntoView {
         }
     });
 
-    // 登录会话快速轮询
-    spawn_local(async move {
-        loop {
-            gloo_timers::future::TimeoutFuture::new(600).await;
-            let Some(ticket) = ctx.login.get_untracked() else { continue };
-            if matches!(ticket.status.as_str(), "success" | "failed" | "cancelled") {
-                continue;
-            }
-            if let Ok(updated) = login_status(&ticket.login_id).await {
-                if updated.status == "success" {
-                    ctx.login.set(None);
-                    show_toast(
-                        &ctx,
-                        "success",
-                        &format!(
-                            "{} 登录成功，账号「{}」已加密保存",
-                            platform_label(&updated.platform),
-                            updated.account_name
-                        ),
-                    );
-                    if let Ok(list) = fetch_accounts().await {
-                        ctx.accounts.set(list);
-                    }
-                } else if updated != ticket {
-                    ctx.login.set(Some(updated));
-                }
-            }
-        }
-    });
-
     let page_title = move || match view.get() {
         View::Publish => "发布中心",
         View::Assets => "作品资产",
@@ -586,7 +564,7 @@ fn App() -> impl IntoView {
     let page_sub = move || match view.get() {
         View::Publish => "上传视频、自动抓取封面并一键分发到四个平台",
         View::Assets => "查看已发作品资产并撤销 / 删除作品",
-        View::Accounts => "扫码连接平台账号，本地加密保存登录态",
+        View::Accounts => "内嵌浏览器直连平台：扫码登录、查看账号与作品资产、撤销作品",
         View::Tasks => "实时查看发布进度与平台审核状态",
         View::Settings => "运行模式、Worker 自检与 MCP 接入",
     };
@@ -2327,237 +2305,40 @@ fn AssetsView() -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
-// 账号矩阵：左侧平台/账号，右侧内置浏览器视图（二维码 / 账号信息 / 作品资产）
+// 账号矩阵：左侧平台/账号，右侧真实内嵌浏览器（Tauri 子 WebView / WKWebView）
 // ---------------------------------------------------------------------------
-#[component]
-fn AccountWorksPanel(
-    platform: String,
-    account_id: String,
-    reload_tick: RwSignal<u32>,
-) -> impl IntoView {
-    let ctx = expect_context::<AppCtx>();
-    let works = RwSignal::new(Vec::<PlatformWork>::new());
-    let loaded = RwSignal::new(false);
-    let loading = RwSignal::new(false);
-    let error = RwSignal::new(String::new());
-    let confirm = RwSignal::new(Option::<PlatformWork>::None);
-    let deleting = RwSignal::new(false);
+fn pick_default_account(accounts: &[Account], platform: &str) -> Option<String> {
+    accounts
+        .iter()
+        .filter(|a| a.platform == platform)
+        .find(|a| a.has_cookie && a.status == "valid")
+        .or_else(|| {
+            accounts
+                .iter()
+                .find(|a| a.platform == platform && a.has_cookie)
+        })
+        .or_else(|| accounts.iter().find(|a| a.platform == platform))
+        .map(|a| a.id.clone())
+}
 
-    let effect_platform = platform.clone();
-    let effect_account = account_id.clone();
-    Effect::new(move |_| {
-        reload_tick.get();
-        let pid = effect_platform.clone();
-        let acc = effect_account.clone();
-        if pid == "weibo" {
-            works.set(Vec::new());
-            loaded.set(true);
-            loading.set(false);
-            error.set("微博作品资产管理与撤销发布暂未适配，请到微博后台处理。".into());
-            return;
-        }
-        if acc.is_empty() {
-            return;
-        }
-        loading.set(true);
-        error.set(String::new());
-        spawn_local(async move {
-            match fetch_works(&pid, &acc).await {
-                Ok(list) => {
-                    works.set(list);
-                    loaded.set(true);
-                    loading.set(false);
-                }
-                Err(e) => {
-                    works.set(Vec::new());
-                    loaded.set(true);
-                    loading.set(false);
-                    error.set(e);
-                }
-            }
-        });
-    });
-
-    let delete_platform = platform.clone();
-    let delete_account_id = account_id.clone();
-    let do_delete = move |_| {
-        if deleting.get_untracked() {
-            return;
-        }
-        let Some(work) = confirm.get_untracked() else { return };
-        let pid = delete_platform.clone();
-        let acc = delete_account_id.clone();
-        deleting.set(true);
-        spawn_local(async move {
-            match delete_work(&pid, &acc, &work.work_id, &work.title).await {
-                Ok(_) => {
-                    deleting.set(false);
-                    confirm.set(None);
-                    show_toast(&ctx, "success", "已撤销并删除作品，正在刷新作品列表");
-                    reload_tick.update(|n| *n += 1);
-                }
-                Err(e) => {
-                    deleting.set(false);
-                    confirm.set(None);
-                    show_toast(&ctx, "error", &e);
-                }
-            }
-        });
-    };
-
-    view! {
-        <div class="embedded-works">
-            <div class="embedded-works-head">
-                <div>
-                    <div class="embedded-section-title">"账号作品资产"</div>
-                    <div class="embedded-section-sub">
-                        {move || {
-                            if loading.get() {
-                                "正在读取平台作品…".to_string()
-                            } else if loaded.get() && error.get().is_empty() {
-                                format!("共 {} 个视频作品 · 支持撤销 / 删除", works.get().len())
-                            } else {
-                                "读取后可在此撤销或删除作品".to_string()
-                            }
-                        }}
-                    </div>
-                </div>
-                <button
-                    class="btn btn-ghost btn-sm"
-                    disabled=move || loading.get()
-                    on:click=move |_| reload_tick.update(|n| *n += 1)
-                >
-                    <Icon name="refresh"/>
-                    {move || if loading.get() { "读取中…" } else { "刷新作品" }}
-                </button>
-            </div>
-            <div class="embedded-works-body">
-                {move || {
-                    if loading.get() {
-                        return view! {
-                            <div class="asset-state">
-                                <span class="spinner"></span>
-                                <div class="asset-state-title">"正在读取平台作品列表…"</div>
-                                <div class="asset-state-sub">"通过该账号的持久化浏览器档案访问平台作品管理页"</div>
-                            </div>
-                        }.into_any();
-                    }
-                    let err = error.get();
-                    if !err.is_empty() {
-                        return view! {
-                            <div class="asset-state error">
-                                <div class="asset-state-title">"未能读取作品资产"</div>
-                                <div class="asset-state-sub">{err}</div>
-                            </div>
-                        }.into_any();
-                    }
-                    if !loaded.get() {
-                        return view! {
-                            <div class="asset-state">
-                                <div class="asset-state-title">"准备读取作品…"</div>
-                            </div>
-                        }.into_any();
-                    }
-                    let list = works.get();
-                    if list.is_empty() {
-                        return view! {
-                            <div class="asset-state">
-                                <div class="asset-state-title">"暂无视频作品"</div>
-                                <div class="asset-state-sub">"该账号还没有发布视频，或平台列表暂未返回数据。"</div>
-                            </div>
-                        }.into_any();
-                    }
-                    view! {
-                        <div class="work-list">
-                            <For
-                                each=move || works.get()
-                                key=|w| format!("{}|{}", w.work_id, w.title)
-                                children={move |w| {
-                                    let (status_label, status_cls) = work_status_badge(&w);
-                                    let title_text = if w.title.trim().is_empty() {
-                                        "（无标题作品）".to_string()
-                                    } else {
-                                        w.title.clone()
-                                    };
-                                    let time_text = if w.publish_time.trim().is_empty() {
-                                        "发布时间未知".to_string()
-                                    } else {
-                                        format!("发布于 {}", w.publish_time)
-                                    };
-                                    let id_text = if w.work_id.trim().is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!("作品 ID {}", w.work_id)
-                                    };
-                                    let w_click = w.clone();
-                                    view! {
-                                        <div class="work-row">
-                                            <div class="work-main">
-                                                <div class="work-title-line">
-                                                    <span class="work-title">{title_text}</span>
-                                                    <span class=status_cls>{status_label}</span>
-                                                </div>
-                                                <div class="work-meta">
-                                                    <span>{time_text}</span>
-                                                    {(!id_text.is_empty()).then(|| view! {
-                                                        <span class="work-id">{format!(" · {}", id_text)}</span>
-                                                    })}
-                                                </div>
-                                            </div>
-                                            <div class="work-actions">
-                                                <button
-                                                    class="btn btn-ghost btn-sm danger"
-                                                    on:click=move |_| confirm.set(Some(w_click.clone()))
-                                                >"撤销并删除"</button>
-                                            </div>
-                                        </div>
-                                    }
-                                }}
-                            />
-                        </div>
-                    }.into_any()
-                }}
-            </div>
-            {move || {
-                confirm.get().map(|work| {
-                    let title = if work.title.trim().is_empty() {
-                        "（无标题作品）".to_string()
-                    } else {
-                        work.title.clone()
-                    };
-                    let on_delete_confirm = do_delete.clone();
-                    view! {
-                        <div class="modal-mask">
-                            <div class="modal confirm-modal">
-                                <div class="modal-kicker">"DANGER ZONE"</div>
-                                <div class="modal-title">"撤销并删除作品？"</div>
-                                <p class="sms-desc">
-                                    "将从平台账号中删除以下作品，操作不可恢复。删除后会自动刷新作品列表确认结果。"
-                                </p>
-                                <div class="confirm-target">
-                                    {format!("{} · {}", platform_label(&platform), title)}
-                                </div>
-                                <div class="sms-actions">
-                                    <button
-                                        class="btn btn-ghost"
-                                        disabled=move || deleting.get()
-                                        on:click=move |_| confirm.set(None)
-                                    >"取消"</button>
-                                    <button
-                                        class="btn btn-danger"
-                                        disabled=move || deleting.get()
-                                        on:click=on_delete_confirm
-                                    >
-                                        {move || if deleting.get() { "正在删除…" } else { "确认删除" }}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    }
-                })
-            }}
-        </div>
+fn stage_bounds() -> Option<EmbeddedBounds> {
+    let win = web_sys::window()?;
+    let doc = win.document()?;
+    let el = doc.get_element_by_id("embedded-stage")?;
+    let rect = el.get_bounding_client_rect();
+    let (x, y, width, height) = (rect.x(), rect.y(), rect.width(), rect.height());
+    if x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite() && width >= 40.0 && height >= 40.0 {
+        Some(EmbeddedBounds { x, y, width, height })
+    } else {
+        None
     }
+}
+
+fn bounds_similar(a: &EmbeddedBounds, b: &EmbeddedBounds) -> bool {
+    (a.x - b.x).abs() < 0.5
+        && (a.y - b.y).abs() < 0.5
+        && (a.width - b.width).abs() < 0.5
+        && (a.height - b.height).abs() < 0.5
 }
 
 #[component]
@@ -2565,128 +2346,252 @@ fn AccountsView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     let selected_platform = RwSignal::new("douyin".to_string());
     let selected_account = RwSignal::new(String::new());
-    let auto_started = RwSignal::new(String::new());
-    let login_starting = RwSignal::new(false);
-    let force_login = RwSignal::new(false);
-    let reload_tick = RwSignal::new(0u32);
-    let had_ticket = RwSignal::new(false);
-
-    let launch_login = move |pid: String| {
-        if login_starting.get_untracked() {
-            return;
-        }
-        login_starting.set(true);
-        spawn_local(async move {
-            match start_login(&pid).await {
-                Ok(ticket) => ctx.login.set(Some(ticket)),
-                Err(e) => show_toast(&ctx, "error", &e),
-            }
-            login_starting.set(false);
-        });
-    };
-
-    // 选中平台变化或账号变化时，自动选一个可用账号
-    Effect::new(move |_| {
-        let pid = selected_platform.get();
-        let accounts = ctx.accounts.get();
-        let current = selected_account.get_untracked();
-        let valid = !current.is_empty() && accounts.iter().any(|a| a.id == current && a.platform == pid);
-        if !valid {
-            let next = accounts
-                .iter()
-                .filter(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
-                .map(|a| a.id.clone())
-                .next()
-                .or_else(|| accounts.iter().find(|a| a.platform == pid).map(|a| a.id.clone()))
-                .unwrap_or_default();
-            selected_account.set(next);
-        }
-    });
-
-    // 未登录或无可用账号时，自动展示该平台的登录二维码（每个平台自动触发一次，避免死循环）
-    Effect::new(move |_| {
-        let pid = selected_platform.get();
-        let accounts = ctx.accounts.get();
-        let usable = accounts
-            .iter()
-            .any(|a| a.platform == pid && a.has_cookie && a.status != "invalid");
-        let need_login = !usable || force_login.get();
-        if !need_login {
-            return;
-        }
-        let ticket = ctx.login.get();
-        let any_busy = ticket
-            .as_ref()
-            .map(|t| !matches!(t.status.as_str(), "success" | "failed" | "cancelled"))
-            .unwrap_or(false);
-        if any_busy {
-            return;
-        }
-        if auto_started.get_untracked() == pid {
-            return;
-        }
-        auto_started.set(pid.clone());
-        launch_login(pid);
-    });
-
-    // 登录成功时 App 轮询会把 ctx.login 清空，此时退出“重新扫码”状态
-    Effect::new(move |_| {
-        if ctx.login.get().is_some() {
-            had_ticket.set(true);
-        } else if had_ticket.get_untracked() {
-            had_ticket.set(false);
-            force_login.set(false);
-        }
-    });
+    // 是否处于“新账号扫码登录”模式（右侧打开平台登录页，登录成功后落库为账号）
+    let fresh_login = RwSignal::new(false);
+    let embedded = RwSignal::new(Option::<EmbeddedStatus>::None);
+    let opening = RwSignal::new(false);
+    let open_error = RwSignal::new(Option::<String>::None);
+    let delete_confirm = RwSignal::new(false);
+    let checking = RwSignal::new(false);
+    let alive = Arc::new(AtomicBool::new(true));
+    let last_bounds = Arc::new(Mutex::new(Option::<EmbeddedBounds>::None));
 
     let active_account = Memo::new(move |_| {
         let id = selected_account.get();
+        if id.is_empty() {
+            return None;
+        }
         ctx.accounts.get().into_iter().find(|a| a.id == id)
     });
-    let active_usable = Memo::new(move |_| {
-        active_account
-            .get()
-            .map(|a| a.has_cookie && a.status != "invalid")
-            .unwrap_or(false)
-    });
-    let pane_ticket = Memo::new(move |_| {
-        let pid = selected_platform.get();
-        ctx.login.get().filter(|t| t.platform == pid)
+
+    // 统一的“打开内嵌浏览器”入口：计算视口位置后调用 Rust 创建/切换真实子 WebView
+    let last_bounds_for_open = last_bounds.clone();
+    let alive_for_open = alive.clone();
+    let open_embedded: Arc<dyn Fn(String, Option<String>, bool) + Send + Sync> =
+        Arc::new(move |platform, account_id, fresh| {
+            let bounds_slot = last_bounds_for_open.clone();
+            let alive_task = alive_for_open.clone();
+            spawn_local(async move {
+                // 串行化打开请求：前一次打开进行中时排队等待，避免快速点击导致选中项与页面不一致
+                for _ in 0..120 {
+                    if !alive_task.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if !opening.get_untracked() {
+                        break;
+                    }
+                    gloo_timers::future::TimeoutFuture::new(30).await;
+                }
+                if !alive_task.load(Ordering::Relaxed) || opening.get_untracked() {
+                    return;
+                }
+                opening.set(true);
+                open_error.set(None);
+                delete_confirm.set(false);
+                embedded.set(None);
+
+                let mut found = None;
+                for _ in 0..50 {
+                    if !alive_task.load(Ordering::Relaxed) {
+                        opening.set(false);
+                        return;
+                    }
+                    if let Some(b) = stage_bounds() {
+                        found = Some(b);
+                        break;
+                    }
+                    gloo_timers::future::TimeoutFuture::new(40).await;
+                }
+                let Some(bounds) = found else {
+                    opening.set(false);
+                    open_error.set(Some("内嵌浏览器区域尚未就绪，请点击重试".into()));
+                    return;
+                };
+                let result = embedded_open(&platform, account_id.as_deref(), fresh, &bounds).await;
+                if !alive_task.load(Ordering::Relaxed) {
+                    // 打开过程中已离开账号矩阵：确保刚创建的子 WebView 被关闭
+                    let _ = embedded_close().await;
+                    opening.set(false);
+                    return;
+                }
+                match result {
+                    Ok(st) => {
+                        *bounds_slot.lock().unwrap() = Some(bounds);
+                        embedded.set(Some(st));
+                        opening.set(false);
+                    }
+                    Err(e) => {
+                        embedded.set(None);
+                        open_error.set(Some(e));
+                        opening.set(false);
+                    }
+                }
+            });
+        });
+
+    // 进入账号矩阵：刷新账号列表，选中平台默认账号；没有账号时直接打开扫码登录页
+    let alive_init = alive.clone();
+    let open_init = open_embedded.clone();
+    spawn_local(async move {
+        if let Ok(list) = fetch_accounts().await {
+            ctx.accounts.set(list);
+        }
+        gloo_timers::future::TimeoutFuture::new(120).await;
+        if !alive_init.load(Ordering::Relaxed) {
+            return;
+        }
+        let accounts = ctx.accounts.get_untracked();
+        let platform = selected_platform.get_untracked();
+        let best = pick_default_account(&accounts, &platform);
+        let fresh = best.is_none();
+        selected_account.set(best.clone().unwrap_or_default());
+        fresh_login.set(fresh);
+        open_init(platform, best, fresh);
     });
 
-    let do_check = move |id: String| {
-        spawn_local(async move {
-            match check_account(&id).await {
-                Ok(updated) => {
-                    let ok = updated.status == "valid";
-                    show_toast(
-                        &ctx,
-                        if ok { "success" } else { "error" },
-                        &format!("{}：{}", updated.account_name, account_status_label(&updated.status)),
-                    );
-                    if let Ok(list) = fetch_accounts().await {
-                        ctx.accounts.set(list);
-                    }
+    // 轮询内嵌浏览器状态：登录成功后同步账号列表并提示
+    let alive_poll = alive.clone();
+    spawn_local(async move {
+        loop {
+            gloo_timers::future::TimeoutFuture::new(650).await;
+            if !alive_poll.load(Ordering::Relaxed) {
+                break;
+            }
+            if opening.get_untracked() {
+                continue;
+            }
+            let Some(cur) = embedded.get_untracked() else {
+                continue;
+            };
+            if !cur.active {
+                continue;
+            }
+            let Ok(st) = embedded_status().await else {
+                continue;
+            };
+            if !alive_poll.load(Ordering::Relaxed) {
+                break;
+            }
+            if !st.active {
+                embedded.set(None);
+                continue;
+            }
+            let was_pending = embedded
+                .get_untracked()
+                .map(|s| s.pending_login)
+                .unwrap_or(false);
+            let created = was_pending && !st.pending_login && st.logged_in;
+            let saved_now = st.saved_now;
+            let platform = st.platform.clone();
+            let account_id = st.account_id.clone();
+            if embedded.get_untracked().as_ref() != Some(&st) {
+                embedded.set(Some(st));
+            }
+            if saved_now || created {
+                if let Ok(list) = fetch_accounts().await {
+                    ctx.accounts.set(list);
                 }
-                Err(e) => show_toast(&ctx, "error", &e),
+                if created
+                    || (saved_now
+                        && (fresh_login.get_untracked() || selected_account.get_untracked().is_empty()))
+                {
+                    selected_account.set(account_id);
+                    fresh_login.set(false);
+                }
+                if saved_now {
+                    let label = platform_label(&platform);
+                    let msg = if created {
+                        format!("{label} 登录成功，账号已保存并同步登录态")
+                    } else {
+                        format!("{label} 登录成功，登录态已更新")
+                    };
+                    show_toast(&ctx, "success", &msg);
+                }
+            }
+        }
+    });
+
+    // 视口变化（窗口缩放 / 布局变化）时同步子 WebView 的 bounds
+    let alive_bounds = alive.clone();
+    let bounds_slot = last_bounds.clone();
+    spawn_local(async move {
+        loop {
+            gloo_timers::future::TimeoutFuture::new(200).await;
+            if !alive_bounds.load(Ordering::Relaxed) {
+                break;
+            }
+            if opening.get_untracked() {
+                continue;
+            }
+            if !embedded.get_untracked().map(|s| s.active).unwrap_or(false) {
+                continue;
+            }
+            let Some(b) = stage_bounds() else {
+                continue;
+            };
+            let changed = {
+                let guard = bounds_slot.lock().unwrap();
+                guard
+                    .as_ref()
+                    .map(|old| !bounds_similar(old, &b))
+                    .unwrap_or(true)
+            };
+            if changed && crate::ipc::embedded_set_bounds(&b).await.is_ok() {
+                *bounds_slot.lock().unwrap() = Some(b);
+            }
+        }
+    });
+
+    // 离开账号矩阵时关闭子 WebView（会先静默同步一次最新登录态）
+    let alive_cleanup = alive.clone();
+    on_cleanup(move || {
+        alive_cleanup.store(false, Ordering::Relaxed);
+        spawn_local(async move {
+            let _ = embedded_close().await;
+        });
+    });
+
+    let do_action = move |action: &'static str| {
+        spawn_local(async move {
+            if let Err(e) = embedded_action(action).await {
+                show_toast(&ctx, "error", &e);
             }
         });
     };
-    let do_delete = move |account: Account| {
-        let id = account.id.clone();
-        let name = account.account_name.clone();
-        spawn_local(async move {
-            match delete_account(&id).await {
-                Ok(()) => {
-                    show_toast(&ctx, "info", &format!("已删除账号「{name}」"));
-                    if let Ok(list) = fetch_accounts().await {
-                        ctx.accounts.set(list);
-                    }
-                }
-                Err(e) => show_toast(&ctx, "error", &e),
+
+    let display_url = move || {
+        if let Some(st) = embedded.get() {
+            if !st.url.trim().is_empty() && st.url != "about:blank" {
+                return st.url;
             }
-        });
+        }
+        platform_manage_url(&selected_platform.get()).to_string()
     };
+
+    let browser_status = move || -> (String, &'static str) {
+        if opening.get() {
+            return ("正在打开页面".to_string(), "browser-pill loading");
+        }
+        if let Some(st) = embedded.get() {
+            if st.logged_in {
+                return ("已登录".to_string(), "browser-pill ok");
+            }
+            if st.pending_login {
+                return ("等待扫码登录".to_string(), "browser-pill wait");
+            }
+            return ("请扫码登录".to_string(), "browser-pill wait");
+        }
+        if open_error.get().is_some() {
+            return ("打开失败".to_string(), "browser-pill err");
+        }
+        ("正在准备".to_string(), "browser-pill loading")
+    };
+
+    let open_platform = open_embedded.clone();
+    let open_account = open_embedded.clone();
+    let open_add = open_embedded.clone();
+    let open_placeholder = open_embedded.clone();
+    let open_confirm_bar = open_embedded.clone();
 
     view! {
         <div class="page accounts-page">
@@ -2697,7 +2602,7 @@ fn AccountsView() -> impl IntoView {
                         {move || format!("{} 个账号在线", ctx.accounts.get().iter().filter(|a| a.status == "valid").count())}
                     </span>
                     <span class="toolbar-note">
-                        "点击左侧平台，在右侧内置浏览器视图查看登录二维码、账号信息与作品资产，并可直接撤销 / 删除作品。"
+                        "点击平台或账号，在右侧内嵌浏览器中直接打开平台真实网页：未登录可直接扫码，已登录可查看账号信息、作品资产并撤销 / 删除作品。"
                     </span>
                 </div>
                 <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_accounts(ctx)>
@@ -2716,6 +2621,7 @@ fn AccountsView() -> impl IntoView {
                             each={move || ctx.platforms.get()}
                             key=|p| p.id.clone()
                             children={move |p| {
+                                let open_click = open_platform.clone();
                                 let pid_set = p.id.clone();
                                 let pid_active = p.id.clone();
                                 let pid_count = p.id.clone();
@@ -2727,21 +2633,13 @@ fn AccountsView() -> impl IntoView {
                                         class:active=move || selected_platform.get() == pid_active
                                         on:click=move |_| {
                                             let pid = pid_set.clone();
-                                            if let Some(t) = ctx.login.get_untracked() {
-                                                if t.platform != pid
-                                                    && !matches!(t.status.as_str(), "success" | "failed" | "cancelled")
-                                                {
-                                                    let lid = t.login_id.clone();
-                                                    spawn_local(async move {
-                                                        let _ = login_cancel(&lid).await;
-                                                    });
-                                                    ctx.login.set(None);
-                                                }
-                                            }
-                                            selected_platform.set(pid);
-                                            selected_account.set(String::new());
-                                            auto_started.set(String::new());
-                                            force_login.set(false);
+                                            let accounts = ctx.accounts.get_untracked();
+                                            let best = pick_default_account(&accounts, &pid);
+                                            let fresh = best.is_none();
+                                            selected_platform.set(pid.clone());
+                                            selected_account.set(best.clone().unwrap_or_default());
+                                            fresh_login.set(fresh);
+                                            open_click(pid, best, fresh);
                                         }
                                     >
                                         <span class="platform-mark" style=format!("background:{}", p.color)>
@@ -2767,16 +2665,27 @@ fn AccountsView() -> impl IntoView {
                             <span>{move || format!("{} 账号", platform_label(&selected_platform.get()))}</span>
                             <button
                                 class="link-btn"
-                                disabled=move || login_starting.get()
+                                disabled=move || opening.get()
                                 on:click=move |_| {
                                     let pid = selected_platform.get_untracked();
-                                    force_login.set(true);
-                                    auto_started.set(pid.clone());
-                                    launch_login(pid);
+                                    selected_account.set(String::new());
+                                    fresh_login.set(true);
+                                    open_add(pid, None, true);
                                 }
                             >"+ 扫码添加"</button>
                         </div>
                         <div class="matrix-account-list">
+                            {move || {
+                                fresh_login.get().then(|| view! {
+                                    <div class="matrix-account pending active">
+                                        <span class="account-avatar small pending"><span class="spinner tiny"></span></span>
+                                        <span class="matrix-account-text">
+                                            <b>"新账号扫码登录"</b>
+                                            <span class="badge badge-warn">"等待扫码"</span>
+                                        </span>
+                                    </div>
+                                })
+                            }}
                             {move || {
                                 let pid = selected_platform.get();
                                 let list: Vec<Account> = ctx
@@ -2785,12 +2694,12 @@ fn AccountsView() -> impl IntoView {
                                     .into_iter()
                                     .filter(|a| a.platform == pid)
                                     .collect();
-                                if list.is_empty() {
+                                if list.is_empty() && !fresh_login.get() {
                                     return view! {
-                                        <div class="matrix-empty">"暂无账号，右侧会展示登录二维码"</div>
+                                        <div class="matrix-empty">"暂无账号，右侧会直接打开平台扫码登录页"</div>
                                     }.into_any();
                                 }
-                                let _ = list;
+                                let open_account_for_list = open_account.clone();
                                 view! {
                                     <For
                                         each={move || {
@@ -2801,13 +2710,18 @@ fn AccountsView() -> impl IntoView {
                                                 .filter(|a| a.platform == p)
                                                 .collect::<Vec<_>>()
                                         }}
-                                        key=|a| format!("{}|{}", a.id, a.status)
+                                        key=|a| format!("{}|{}|{}", a.id, a.status, a.has_cookie)
                                         children={move |a| {
+                                            let open_click = open_account_for_list.clone();
                                             let id_click = a.id.clone();
+                                            let pid_click = a.platform.clone();
                                             let id_active = a.id.clone();
-                                            let status_cls = account_status_class(&a.status);
-                                            let initial = a
-                                                .account_name
+                                            let id_badge_cls = a.id.clone();
+                                            let id_badge_txt = a.id.clone();
+                                            let base_cls = account_status_class(&a.status);
+                                            let base_txt = account_status_label(&a.status);
+                                            let name = a.account_name.clone();
+                                            let initial = name
                                                 .chars()
                                                 .next()
                                                 .map(|c| c.to_string())
@@ -2817,16 +2731,36 @@ fn AccountsView() -> impl IntoView {
                                                 <button
                                                     type="button"
                                                     class="matrix-account"
-                                                    class:active=move || selected_account.get() == id_active && !force_login.get()
+                                                    class:active=move || selected_account.get() == id_active && !fresh_login.get()
                                                     on:click=move |_| {
-                                                        selected_account.set(id_click.clone());
-                                                        force_login.set(false);
+                                                        let id = id_click.clone();
+                                                        let pid = pid_click.clone();
+                                                        selected_platform.set(pid.clone());
+                                                        selected_account.set(id.clone());
+                                                        fresh_login.set(false);
+                                                        open_click(pid, Some(id), false);
                                                     }
                                                 >
                                                     <span class="account-avatar small">{initial}</span>
                                                     <span class="matrix-account-text">
-                                                        <b>{a.account_name.clone()}</b>
-                                                        <span class=status_cls>{account_status_label(&a.status)}</span>
+                                                        <b>{name}</b>
+                                                        <span class=move || {
+                                                            if let Some(st) = embedded.get() {
+                                                                if st.active && st.account_id == id_badge_cls && !st.pending_login {
+                                                                    return if st.logged_in { "badge badge-valid" } else { "badge badge-warn" };
+                                                                }
+                                                            }
+                                                            base_cls
+                                                        }>
+                                                            {move || {
+                                                                if let Some(st) = embedded.get() {
+                                                                    if st.active && st.account_id == id_badge_txt && !st.pending_login {
+                                                                        return if st.logged_in { "已登录" } else { "请扫码登录" };
+                                                                    }
+                                                                }
+                                                                base_txt
+                                                            }}
+                                                        </span>
                                                     </span>
                                                 </button>
                                             }
@@ -2839,179 +2773,198 @@ fn AccountsView() -> impl IntoView {
                 </aside>
 
                 <section class="card matrix-main">
-                    <div class="embedded-browser">
-                        <div class="browser-bar">
-                            <div class="browser-dots"><span></span><span></span><span></span></div>
-                            <div class="browser-address">
-                                <Icon name="shield"/>
-                                <span class="browser-url">{move || platform_manage_url(&selected_platform.get())}</span>
-                                <span class="browser-pill">"内置浏览器视图"</span>
-                            </div>
-                            <button
-                                class="icon-btn"
-                                title="刷新"
-                                on:click=move |_| reload_tick.update(|n| *n += 1)
-                            >
-                                <Icon name="refresh"/>
-                            </button>
-                        </div>
-                        <div class="embedded-page">
-                            {move || {
-                                let pid = selected_platform.get();
-                                let account = active_account.get();
-                                let usable = active_usable.get();
-                                let show_login = force_login.get() || !usable;
-                                if !show_login {
-                                    let acc = account.unwrap();
-                                    let initial = acc
-                                        .account_name
-                                        .chars()
-                                        .next()
-                                        .map(|c| c.to_string())
-                                        .unwrap_or_else(|| "?".into())
-                                        .to_uppercase();
-                                    let acc_id = acc.id.clone();
-                                    let acc_check = acc.clone();
-                                    let acc_delete = acc.clone();
-                                    let pid_relogin = pid.clone();
-                                    let status_note = if acc.status == "valid" { "登录有效" } else { "登录态待检测" };
-                                    view! {
-                                        <div class="embedded-account-view">
-                                            <div class="embedded-profile">
-                                                <div class="profile-avatar">{initial}</div>
-                                                <div class="profile-main">
-                                                    <div class="profile-name-line">
-                                                        <span class="profile-name">{acc.account_name.clone()}</span>
-                                                        <span class="badge badge-valid">{status_note}</span>
-                                                    </div>
-                                                    <div class="profile-meta">
-                                                        {format!("{} · 本地持久化浏览器档案已就绪，可直接访问账号作品资产", platform_label(&pid))}
-                                                    </div>
-                                                </div>
-                                                <div class="profile-actions">
-                                                    <button
-                                                        class="btn btn-ghost btn-sm"
-                                                        on:click=move |_| do_check(acc_check.id.clone())
-                                                    >"检测登录态"</button>
-                                                    <button
-                                                        class="btn btn-ghost btn-sm"
-                                                        on:click=move |_| {
-                                                            force_login.set(true);
-                                                            auto_started.set(pid_relogin.clone());
-                                                            launch_login(pid_relogin.clone());
+                    <div class="browser-bar">
+                        {move || {
+                            if delete_confirm.get() {
+                                let Some(acc) = active_account.get() else {
+                                    return view! {
+                                        <div class="browser-confirm-inline">
+                                            <div class="browser-confirm-text">"没有可删除的账号"</div>
+                                        </div>
+                                    }.into_any();
+                                };
+                                let open_after = open_confirm_bar.clone();
+                                let del_id = acc.id.clone();
+                                let del_name = acc.account_name.clone();
+                                let del_platform = acc.platform.clone();
+                                view! {
+                                    <div class="browser-confirm-inline">
+                                        <div class="browser-confirm-text">
+                                            <Icon name="trash"/>
+                                            <span>
+                                                "确认删除账号「"{del_name.clone()}"」？本地加密 Cookie 与浏览器档案会一并清理，且不可恢复。"
+                                            </span>
+                                        </div>
+                                        <div class="browser-confirm-actions">
+                                            <button
+                                                class="btn btn-ghost btn-sm"
+                                                on:click=move |_| delete_confirm.set(false)
+                                            >"取消"</button>
+                                            <button
+                                                class="btn btn-danger btn-sm"
+                                                on:click=move |_| {
+                                                    if checking.get_untracked() {
+                                                        return;
+                                                    }
+                                                    let id = del_id.clone();
+                                                    let name = del_name.clone();
+                                                    let pid = del_platform.clone();
+                                                    delete_confirm.set(false);
+                                                    let open_after = open_after.clone();
+                                                    spawn_local(async move {
+                                                        match delete_account(&id).await {
+                                                            Ok(()) => {
+                                                                show_toast(&ctx, "info", &format!("已删除账号「{name}」"));
+                                                                let list = fetch_accounts().await.unwrap_or_default();
+                                                                ctx.accounts.set(list.clone());
+                                                                let next = pick_default_account(&list, &pid);
+                                                                let fresh = next.is_none();
+                                                                selected_platform.set(pid.clone());
+                                                                selected_account.set(next.clone().unwrap_or_default());
+                                                                fresh_login.set(fresh);
+                                                                embedded.set(None);
+                                                                open_after(pid, next, fresh);
+                                                            }
+                                                            Err(e) => show_toast(&ctx, "error", &e),
                                                         }
-                                                    >"重新扫码"</button>
+                                                    });
+                                                }
+                                            >"确认删除"</button>
+                                        </div>
+                                    </div>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <div class="browser-nav">
+                                        <button
+                                            type="button"
+                                            class="browser-nav-btn"
+                                            title="后退"
+                                            on:click=move |_| do_action("back")
+                                        ><Icon name="back"/></button>
+                                        <button
+                                            type="button"
+                                            class="browser-nav-btn"
+                                            title="前进"
+                                            on:click=move |_| do_action("forward")
+                                        ><Icon name="forward"/></button>
+                                        <button
+                                            type="button"
+                                            class="browser-nav-btn"
+                                            title="刷新页面"
+                                            on:click=move |_| do_action("reload")
+                                        ><Icon name="refresh"/></button>
+                                        <button
+                                            type="button"
+                                            class="browser-nav-btn"
+                                            title="返回平台管理页"
+                                            on:click=move |_| do_action("home")
+                                        ><Icon name="home"/></button>
+                                    </div>
+                                    <div class="browser-address" title=move || display_url()>
+                                        <Icon name="shield"/>
+                                        <span class="browser-url">{move || display_url()}</span>
+                                        <span class=move || { let (_, cls) = browser_status(); cls }>
+                                            {move || { let (label, _) = browser_status(); label }}
+                                        </span>
+                                    </div>
+                                    {move || {
+                                        active_account.get().map(|acc| {
+                                            let check_id = acc.id.clone();
+                                            view! {
+                                                <div class="browser-tools">
                                                     <button
-                                                        class="btn btn-ghost btn-sm danger"
-                                                        on:click=move |_| do_delete(acc_delete.clone())
-                                                    >"删除账号"</button>
-                                                </div>
-                                            </div>
-                                            <AccountWorksPanel
-                                                platform=pid.clone()
-                                                account_id=acc_id
-                                                reload_tick=reload_tick
-                                            />
-                                        </div>
-                                    }.into_any()
-                                } else {
-                                    let ticket = pane_ticket.get();
-                                    let invalid_note = account
-                                        .as_ref()
-                                        .filter(|a| a.has_cookie && a.status == "invalid")
-                                        .map(|a| format!("账号「{}」登录态已失效，请重新扫码登录", a.account_name));
-                                    view! {
-                                        <div class="embedded-login-view">
-                                            <div class="embedded-login-card">
-                                                <span class="platform-mark big" style=format!("background:{}", platform_color(&pid))>
-                                                    {platform_icon(&pid)}
-                                                </span>
-                                                <div class="embedded-login-kicker">"SCAN TO LOGIN"</div>
-                                                <h3>{format!("登录{}", platform_label(&pid))}</h3>
-                                                <p class="embedded-login-desc">
-                                                    {format!(
-                                                        "使用{} App 扫描二维码登录；登录态会自动加密保存，并立即展示账号信息与作品资产。",
-                                                        platform_label(&pid)
-                                                    )}
-                                                </p>
-                                                {invalid_note.map(|n| view! { <div class="warn-text">{n}</div> })}
-                                                {match ticket {
-                                                    Some(t) if matches!(t.status.as_str(), "failed" | "cancelled") => {
-                                                        let pid_retry = pid.clone();
-                                                        view! {
-                                                            <div class="embedded-login-error">
-                                                                <div class="asset-state-title">{login_status_label(&t.status)}</div>
-                                                                <div class="asset-state-sub">{t.message.clone()}</div>
-                                                            </div>
-                                                            <button class="btn btn-primary" on:click=move |_| launch_login(pid_retry.clone())>
-                                                                "重新获取二维码"
-                                                            </button>
-                                                        }.into_any()
-                                                    }
-                                                    Some(t) => {
-                                                        let ticket_id = t.login_id.clone();
-                                                        view! {
-                                                            <div class="embedded-qr-wrap">
-                                                                {if let Some(src) = t.qr_data_url.clone() {
-                                                                    view! { <img class="qr-img" src=src alt="登录二维码" /> }.into_any()
-                                                                } else {
-                                                                    view! {
-                                                                        <div class="qr-placeholder">
-                                                                            <div class="spinner"></div>
-                                                                            <span>"正在获取二维码…"</span>
-                                                                        </div>
-                                                                    }.into_any()
-                                                                }}
-                                                            </div>
-                                                            <div class="qr-status-row">
-                                                                <span class=format!("badge login-{}", t.status)>{login_status_label(&t.status)}</span>
-                                                                <span class="qr-message">{t.message.clone()}</span>
-                                                            </div>
-                                                            <div class="progress">
-                                                                <div class="progress-bar" style=format!("width:{}%", t.progress.clamp(0, 100))></div>
-                                                            </div>
-                                                            <button
-                                                                class="btn btn-ghost btn-sm embedded-cancel"
-                                                                on:click=move |_| {
-                                                                    let id = ticket_id.clone();
-                                                                    spawn_local(async move {
-                                                                        match login_cancel(&id).await {
-                                                                            Ok(updated) => {
-                                                                                ctx.login.set(Some(updated));
-                                                                                show_toast(&ctx, "info", "已取消登录");
-                                                                            }
-                                                                            Err(e) => show_toast(&ctx, "error", &e),
+                                                        type="button"
+                                                        class="browser-tool-btn"
+                                                        disabled=move || checking.get()
+                                                        on:click=move |_| {
+                                                            if checking.get_untracked() {
+                                                                return;
+                                                            }
+                                                            let id = check_id.clone();
+                                                            checking.set(true);
+                                                            spawn_local(async move {
+                                                                match check_account(&id).await {
+                                                                    Ok(updated) => {
+                                                                        let ok = updated.status == "valid";
+                                                                        show_toast(
+                                                                            &ctx,
+                                                                            if ok { "success" } else { "error" },
+                                                                            &format!("{}：{}", updated.account_name, account_status_label(&updated.status)),
+                                                                        );
+                                                                        if let Ok(list) = fetch_accounts().await {
+                                                                            ctx.accounts.set(list);
                                                                         }
-                                                                    });
+                                                                    }
+                                                                    Err(e) => show_toast(&ctx, "error", &e),
                                                                 }
-                                                            >"取消登录"</button>
-                                                        }.into_any()
-                                                    }
-                                                    None => {
-                                                        let pid_get = pid.clone();
-                                                        view! {
-                                                            <div class="embedded-login-wait">
-                                                                <div class="spinner"></div>
-                                                                <div class="asset-state-title">
-                                                                    {move || if login_starting.get() { "正在启动登录并获取二维码…" } else { "准备获取登录二维码" }}
-                                                                </div>
-                                                                <button
-                                                                    class="btn btn-primary"
-                                                                    disabled=move || login_starting.get()
-                                                                    on:click=move |_| launch_login(pid_get.clone())
-                                                                >
-                                                                    {move || if login_starting.get() { "启动中…" } else { "获取登录二维码" }}
-                                                                </button>
-                                                            </div>
-                                                        }.into_any()
-                                                    }
-                                                }}
-                                            </div>
+                                                                checking.set(false);
+                                                            });
+                                                        }
+                                                    >
+                                                        <Icon name="shield"/>
+                                                        {move || if checking.get() { "检测中…" } else { "检测登录态" }}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="browser-tool-btn danger"
+                                                        on:click=move |_| delete_confirm.set(true)
+                                                    >
+                                                        <Icon name="trash"/>"删除账号"
+                                                    </button>
+                                                </div>
+                                            }
+                                        })
+                                    }}
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+
+                    <div class="embedded-stage" id="embedded-stage">
+                        {move || {
+                            if opening.get() {
+                                return view! {
+                                    <div class="embedded-placeholder">
+                                        <span class="spinner"></span>
+                                        <div class="embedded-placeholder-title">
+                                            {format!("正在内嵌浏览器中打开{}…", platform_label(&selected_platform.get()))}
                                         </div>
-                                    }.into_any()
-                                }
-                            }}
-                        </div>
+                                        <div class="embedded-placeholder-sub">"直接加载平台真实网页，无需外部窗口"</div>
+                                    </div>
+                                }.into_any();
+                            }
+                            if let Some(err) = open_error.get() {
+                                let open_retry = open_placeholder.clone();
+                                return view! {
+                                    <div class="embedded-placeholder error">
+                                        <div class="embedded-placeholder-title">"内嵌浏览器打开失败"</div>
+                                        <div class="embedded-placeholder-sub">{err}</div>
+                                        <button
+                                            class="btn btn-primary btn-sm"
+                                            on:click=move |_| {
+                                                let pid = selected_platform.get_untracked();
+                                                let acc = selected_account.get_untracked();
+                                                let fresh = fresh_login.get_untracked() || acc.is_empty();
+                                                open_retry(pid, if fresh { None } else { Some(acc) }, fresh);
+                                            }
+                                        >"重试打开"</button>
+                                    </div>
+                                }.into_any();
+                            }
+                            if embedded.get().map(|s| s.active).unwrap_or(false) {
+                                // 真实子 WebView 会覆盖在此区域上方；保留纯色占位避免加载瞬间闪黑
+                                return view! {
+                                    <div class="embedded-placeholder quiet"></div>
+                                }.into_any();
+                            }
+                            view! {
+                                <div class="embedded-placeholder">
+                                    <span class="spinner"></span>
+                                    <div class="embedded-placeholder-title">"正在准备内嵌浏览器…"</div>
+                                </div>
+                            }.into_any()
+                        }}
                     </div>
                 </section>
             </div>
@@ -3318,14 +3271,14 @@ fn SettingsView() -> impl IntoView {
                     <label class="setting-row">
                         <div>
                             <div class="setting-name">"演练模式（不访问真实平台）"</div>
-                            <div class="setting-desc">"开启后，登录、校验与发布均由 worker 本地模拟，用于验证界面、任务队列和 MCP 链路。"</div>
+                            <div class="setting-desc">"开启后，发布、登录态检测与作品接口由 worker 本地模拟；账号矩阵右侧的内嵌浏览器仍加载平台真实页面，供扫码登录与查看作品资产。"</div>
                         </div>
                         <input class="switch" type="checkbox" prop:checked=move || ctx.settings.get().fake_mode on:change=toggle_fake />
                     </label>
                     <label class="setting-row">
                         <div>
                             <div class="setting-name">"无头浏览器（Headless）"</div>
-                            <div class="setting-desc">"真实模式下登录/检测/发布均不显示 Chromium 窗口；登录二维码与平台资产直接展示在账号矩阵右侧内置浏览器视图中。"</div>
+                            <div class="setting-desc">"真实模式下发布、检测与作品管理任务使用无头 Chromium；登录与平台页面始终显示在账号矩阵右侧的自定义内嵌浏览器中，不弹出外部窗口。"</div>
                         </div>
                         <input class="switch" type="checkbox" prop:checked=move || ctx.settings.get().headless on:change=toggle_headless />
                     </label>
