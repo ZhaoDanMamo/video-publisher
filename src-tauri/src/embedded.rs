@@ -51,6 +51,8 @@ pub struct EmbeddedState {
 struct EmbeddedInner {
     session: Option<Session>,
     seq: u64,
+    /// 主 WKWebView 内容区相对原生视图的安全区偏移（macOS 标题栏/刘海等，逻辑像素）。
+    content_inset: (f64, f64),
 }
 
 struct Session {
@@ -809,6 +811,32 @@ fn persist_state(
 // WebView 生命周期
 // ---------------------------------------------------------------------------
 
+/// 读取主 WKWebView 内容区相对原生视图左上角的安全区偏移（macOS 标准标题栏下通常 top=32）。
+///
+/// 前端 `getBoundingClientRect()` 的 (0,0) 对应主 WebView 的**可见内容区**左上角；而
+/// `Window::add_child` / `Webview::set_bounds` 的坐标是相对窗口 contentView 原生左上角。
+/// 主 WKWebView 覆盖了标题栏区域（safeAreaInsets.top ≈ 32），不补偿该偏移会让子 WebView
+/// 向上溢出并盖住浏览器工具栏。必须在 async command 线程调用，避免阻塞主线程导致回调死锁。
+fn query_main_content_insets(app: &AppHandle) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let main = app.get_webview("main")?;
+        let (tx, rx) = std::sync::mpsc::channel::<(f64, f64)>();
+        main.with_webview(move |pw| unsafe {
+            let view = &*(pw.inner() as *const objc2_app_kit::NSView);
+            let insets = view.safeAreaInsets();
+            let _ = tx.send((insets.left.max(0.0), insets.top.max(0.0)));
+        })
+        .ok()?;
+        rx.recv_timeout(Duration::from_millis(1200)).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Some((0.0, 0.0))
+    }
+}
+
 fn close_label(app: &AppHandle, label: &str) {
     if let Some(wv) = app.get_webview(label) {
         let _ = wv.close();
@@ -969,6 +997,14 @@ pub async fn open(
         .ok_or_else(|| AppError::Msg("主窗口不存在".into()))?;
     let label = format!("embedded-{seq}");
     let init_script = local_storage_init_script(&previous_state);
+    // 子 WebView 坐标相对窗口 contentView；CSS 坐标相对主 WebView 可见内容区，需要加安全区偏移
+    let (inset_x, inset_y) = query_main_content_insets(app).unwrap_or((0.0, 0.0));
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.content_inset = (inset_x, inset_y);
+    }
+    let native_x = bounds.x + inset_x;
+    let native_y = bounds.y + inset_y;
 
     let state_for_title = state.clone();
     let title_label = label.clone();
@@ -1009,7 +1045,7 @@ pub async fn open(
     let webview = window
         .add_child(
             builder,
-            LogicalPosition::new(bounds.x, bounds.y),
+            LogicalPosition::new(native_x, native_y),
             LogicalSize::new(bounds.width, bounds.height),
         )
         .map_err(|e| AppError::Msg(format!("创建内嵌浏览器失败：{e}")))?;
@@ -1038,8 +1074,8 @@ pub async fn open(
 
     if debug {
         eprintln!(
-            "[embedded] open platform={platform} pending={pending} account={account_id} target={target} bounds=({:.0},{:.0},{:.0},{:.0})",
-            bounds.x, bounds.y, bounds.width, bounds.height
+            "[embedded] open platform={platform} pending={pending} account={account_id} target={target} css_bounds=({:.0},{:.0},{:.0},{:.0}) safe_inset=({:.0},{:.0}) native_bounds=({:.0},{:.0},{:.0},{:.0})",
+            bounds.x, bounds.y, bounds.width, bounds.height, inset_x, inset_y, native_x, native_y, bounds.width, bounds.height
         );
     }
     let session = Session {
@@ -1076,15 +1112,18 @@ pub async fn open(
     })
 }
 
-/// 更新内嵌 WebView 在窗口内的位置与尺寸（CSS 像素 / 逻辑坐标）。
-pub fn set_bounds(app: &AppHandle, state: &EmbeddedState, bounds: EmbeddedBounds) -> AppResult<()> {
+/// 更新内嵌 WebView 在窗口内的位置与尺寸（CSS 像素 / 逻辑坐标，自动补偿主内容区安全区偏移）。
+pub async fn set_bounds(app: &AppHandle, state: &EmbeddedState, bounds: EmbeddedBounds) -> AppResult<()> {
     let bounds = clean_bounds(bounds);
     if bounds.width < 20.0 || bounds.height < 20.0 {
         return Ok(());
     }
-    let label = {
+    let (label, cached_inset) = {
         let inner = state.inner.lock().unwrap();
-        inner.session.as_ref().map(|s| s.label.clone())
+        (
+            inner.session.as_ref().map(|s| s.label.clone()),
+            inner.content_inset,
+        )
     };
     let Some(label) = label else {
         return Ok(());
@@ -1092,9 +1131,10 @@ pub fn set_bounds(app: &AppHandle, state: &EmbeddedState, bounds: EmbeddedBounds
     let Some(webview) = app.get_webview(&label) else {
         return Ok(());
     };
+    let (inset_x, inset_y) = query_main_content_insets(app).unwrap_or(cached_inset);
     webview
         .set_bounds(Rect {
-            position: LogicalPosition::new(bounds.x, bounds.y).into(),
+            position: LogicalPosition::new(bounds.x + inset_x, bounds.y + inset_y).into(),
             size: LogicalSize::new(bounds.width, bounds.height).into(),
         })
         .map_err(|e| AppError::Msg(format!("更新内嵌浏览器位置失败：{e}")))

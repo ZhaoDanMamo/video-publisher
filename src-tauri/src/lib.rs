@@ -131,12 +131,12 @@ async fn embedded_status(
 }
 
 #[tauri::command]
-fn embedded_set_bounds(
+async fn embedded_set_bounds(
     app: tauri::AppHandle,
     embedded_state: tauri::State<'_, EmbeddedState>,
     bounds: EmbeddedBounds,
 ) -> AppResult<()> {
-    embedded::set_bounds(&app, &embedded_state, bounds)
+    embedded::set_bounds(&app, &embedded_state, bounds).await
 }
 
 #[tauri::command]
