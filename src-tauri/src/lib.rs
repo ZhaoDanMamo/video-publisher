@@ -120,6 +120,12 @@ fn task_submit_sms_code(state: tauri::State<'_, Arc<Core>>, id: String, code: St
 }
 
 #[tauri::command]
+async fn task_refresh_status(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
+    let core = Arc::clone(state.inner());
+    core.task_refresh_status(&id).await
+}
+
+#[tauri::command]
 fn settings_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<Settings> {
     state.get_settings()
 }
@@ -249,6 +255,7 @@ pub fn run_app() {
             task_cancel,
             task_retry,
             task_submit_sms_code,
+            task_refresh_status,
             settings_get,
             settings_update,
             worker_ping,

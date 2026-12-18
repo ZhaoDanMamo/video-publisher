@@ -400,7 +400,16 @@ async def _real_publish(req: dict[str, Any]) -> None:
         decl_summary += f" / 原创声明({original_category or '未指定类型'})"
     emit_status(f"作品类型与声明：{decl_summary}")
 
-    emit_progress(10, "启动浏览器")
+    from progress import ProgressTracker, install_log_progress
+    from publish_status import arm as arm_status_capture
+    from publish_status import begin_capture, draft_info, finish_capture
+
+    is_draft = platform == "tencent" and bool(req.get("draft", False))
+    tracker = ProgressTracker(emit_progress, start_value=6.0, initial_message="准备发布…")
+    tracker.start()
+    begin_capture(platform, title)
+    tracker.stage(10, "正在启动浏览器…", ceiling=16)
+
     if platform == "douyin":
         from douyin_sms import install_douyin_sms_hook
         from sau_commands.douyin import DouyinVideoUploadRequest, upload_video
@@ -409,6 +418,7 @@ async def _real_publish(req: dict[str, Any]) -> None:
             DOUYIN_PUBLISH_STRATEGY_SCHEDULED,
         )
 
+        install_log_progress("douyin", tracker)
         # 清理上次残留的验证码，避免误用；运行期间由桌面端弹窗写入 DATA_DIR/verify_code.txt。
         for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
             try:
@@ -435,7 +445,8 @@ async def _real_publish(req: dict[str, Any]) -> None:
             declaration=content_decl or "无需添加自主声明",
             collection_name=req.get("collection") or None,
         )
-        emit_progress(40, f"正在上传视频到{label}")
+        tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
+        arm_status_capture("douyin", title)
         try:
             await upload_video(request)
         finally:
@@ -452,7 +463,9 @@ async def _real_publish(req: dict[str, Any]) -> None:
             ks_setup,
         )
 
+        install_log_progress("kuaishou", tracker)
         strategy = KUAISHOU_PUBLISH_STRATEGY_SCHEDULED if schedule else KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE
+        tracker.stage(16, "正在检查快手登录态…", ceiling=22)
         if not await ks_setup(str(cookie_file), handle=False):
             raise RuntimeError("快手登录态已失效，请先在账号管理重新扫码登录")
         app = PatchedKSVideo(
@@ -469,7 +482,8 @@ async def _real_publish(req: dict[str, Any]) -> None:
             collection_name=req.get("collection") or None,
             author_declaration=content_decl or "内容无需添加声明",
         )
-        emit_progress(40, f"正在上传视频到{label}")
+        tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
+        arm_status_capture("kuaishou", title)
         await app.main()
     elif platform == "tencent":
         from declaration_patches import PatchedTencentVideo
@@ -479,7 +493,9 @@ async def _real_publish(req: dict[str, Any]) -> None:
             tencent_setup,
         )
 
+        install_log_progress("tencent", tracker)
         strategy = TENCENT_PUBLISH_STRATEGY_SCHEDULED if schedule else TENCENT_PUBLISH_STRATEGY_IMMEDIATE
+        tracker.stage(16, "正在检查视频号登录态…", ceiling=22)
         if not await tencent_setup(str(cookie_file), handle=False):
             raise RuntimeError("视频号登录态已失效，请先在账号管理重新扫码登录")
         app = PatchedTencentVideo(
@@ -489,7 +505,7 @@ async def _real_publish(req: dict[str, Any]) -> None:
             publish_date=schedule,
             account_file=str(cookie_file),
             category=None,
-            is_draft=bool(req.get("draft", False)),
+            is_draft=is_draft,
             desc=description,
             thumbnail_path=str(_opt_path("cover")) if _opt_path("cover") else None,
             thumbnail_landscape_path=str(_opt_path("coverLandscape")) if _opt_path("coverLandscape") else None,
@@ -508,11 +524,13 @@ async def _real_publish(req: dict[str, Any]) -> None:
             shoot_date=shoot_date or None,
             shoot_region=shoot_region or None,
         )
-        emit_progress(40, f"正在上传视频到{label}")
+        tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
+        arm_status_capture("tencent", title)
         await app.main()
     elif platform == "weibo":
         from declaration_patches import PatchedWeiBoVideo
 
+        install_log_progress("weibo", tracker)
         cover = _opt_path("cover") or _opt_path("coverPortrait")
         if cover is None:
             raise RuntimeError("微博发布视频必须提供封面图（cover 或 coverPortrait）")
@@ -530,20 +548,36 @@ async def _real_publish(req: dict[str, Any]) -> None:
             content_statement=content_decl or "内容无需标注",
             extra_statement=extra_statement,
         )
-        emit_progress(40, f"正在上传视频到{label}")
+        tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
+        arm_status_capture("weibo", title)
         await app.main()
     else:
         raise ValueError(f"Unsupported platform: {platform}")
 
-    emit_progress(100, "发布完成")
+    status_info = draft_info() if is_draft else finish_capture(platform)
+    state = status_info.get("state")
+    status_label = status_info.get("label") or ""
+    if state == "published":
+        result_msg = f"{label} 发布成功（平台状态：{status_label or '已发布'}）"
+    elif state == "reviewing":
+        result_msg = f"{label} 已提交（平台状态：{status_label or '审核中'}）"
+    elif state == "failed":
+        result_msg = f"{label} 已提交（平台状态：{status_label or '未通过'}，请到平台后台查看）"
+    elif state == "draft":
+        result_msg = f"{label} 草稿保存成功"
+    else:
+        result_msg = f"{label} 已提交（等待平台审核/发布）"
+
+    tracker.finish(True, result_msg)
     emit_result(
         True,
-        f"{label} 发布完成",
+        result_msg,
         {
             "fake": False,
             "platform": platform,
             "account": account_name,
             "title": title,
+            "publishStatus": status_info,
             "declaration": {
                 "contentDeclaration": content_decl,
                 "videoType": video_type if platform == "weibo" else None,
@@ -556,6 +590,43 @@ async def _real_publish(req: dict[str, Any]) -> None:
             },
             "submittedAt": now_iso(),
         },
+    )
+
+
+async def _real_status(req: dict[str, Any]) -> None:
+    """回查已完成任务在平台作品管理页的当前状态（审核中/已发布/未通过）。"""
+    platform = str(req.get("platform") or "")
+    account_name = str(req.get("accountName") or "")
+    title = str(req.get("title") or "")
+    headless = bool(req.get("headless", True))
+    if platform == "weibo":
+        emit_result(False, "微博暂不支持自动回查审核状态，请到微博后台查看")
+        return
+    if platform not in ("douyin", "kuaishou", "tencent"):
+        emit_result(False, f"不支持的平台：{platform}")
+        return
+    cookie_file = account_cookie_file(platform, account_name)
+    if not cookie_file.is_file():
+        emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
+        return
+    ensure_upstream_on_path()
+    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
+    emit_status("正在回查平台发布状态…")
+    from publish_status import check_publish_status
+
+    try:
+        info = await check_publish_status(platform, title, cookie_file=cookie_file, headless=headless)
+    except Exception as exc:  # noqa: BLE001
+        emit_result(False, f"回查平台状态失败：{exc}")
+        return
+    if not info or info.get("state") in (None, "", "unknown"):
+        emit_result(False, "未识别到该作品的平台状态，请稍后重试或到平台后台查看")
+        return
+    label = info.get("label") or "未知"
+    emit_result(
+        True,
+        f"平台状态：{label}",
+        {"publishStatus": info, "platform": platform, "checkedAt": now_iso()},
     )
 
 
@@ -594,6 +665,8 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
             await _fake_check(req)
         elif method == "publish":
             await _fake_publish(req)
+        elif method == "status":
+            emit_result(False, "演练模式不支持刷新平台状态")
         else:
             emit_result(False, f"未知操作：{method}")
         return
@@ -603,13 +676,15 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
         await _real_check(req)
     elif method == "publish":
         await _real_publish(req)
+    elif method == "status":
+        await _real_status(req)
     else:
         emit_result(False, f"未知操作：{method}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Video Publisher automation worker")
-    parser.add_argument("method", choices=["ping", "login", "check", "publish"])
+    parser.add_argument("method", choices=["ping", "login", "check", "publish", "status"])
     parser.add_argument("--fake", action="store_true", help="演练模式：不访问真实平台")
     args = parser.parse_args(argv)
     fake = args.fake or os.environ.get("VIDEO_PUBLISHER_FAKE") == "1"

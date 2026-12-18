@@ -17,6 +17,7 @@ IndexedDB 等每次也都是“新设备”，发布视频时更容易触发短�
 """
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -26,10 +27,21 @@ _ORIGINAL_ASYNC_PLAYWRIGHT: Any = None
 _PROFILE_DIR: Path | None = None
 _SEED_FILE: Path | None = None
 _WRAPPED = False
+_PRE_CLOSE_HOOKS: list[Any] = []
 
 
 def _log(message: str) -> None:
     print(f"[browser-profile] {message}", file=sys.stderr)
+
+
+def register_pre_close_hook(hook: Any) -> None:
+    """注册上下文关闭前的异步钩子（入参为真实 BrowserContext），用于发布后读取页面状态。"""
+    if hook not in _PRE_CLOSE_HOOKS:
+        _PRE_CLOSE_HOOKS.append(hook)
+
+
+def clear_pre_close_hooks() -> None:
+    _PRE_CLOSE_HOOKS.clear()
 
 
 def apply_persistent_profile(profile_dir: Path | str, seed_state: Path | str | None = None) -> None:
@@ -101,6 +113,33 @@ class _BrowserTypeProxy:
         return getattr(self._inner, name)
 
 
+class _PersistentContextProxy:
+    """代理真实 BrowserContext，在 close 前执行发布状态采集等钩子。"""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self._closed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for hook in list(_PRE_CLOSE_HOOKS):
+            try:
+                result = hook(self._inner)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:  # noqa: BLE001
+                _log(f"pre-close hook failed: {exc}")
+        try:
+            await self._inner.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class _PersistentBrowserProxy:
     """模拟 Playwright `Browser`，实际由 `launch_persistent_context` 提供持久化上下文。"""
 
@@ -140,8 +179,6 @@ class _PersistentBrowserProxy:
         opts.pop("storage_state", None)
 
         context = await self._browser_type.launch_persistent_context(str(self._profile_dir), **opts)
-        self._context = context
-        self.contexts = [context]
 
         try:
             await _seed_context(context, seed_path)
@@ -154,7 +191,10 @@ class _PersistentBrowserProxy:
                 await page.close()
             except Exception:  # noqa: BLE001
                 pass
-        return context
+
+        self._context = _PersistentContextProxy(context)
+        self.contexts = [self._context]
+        return self._context
 
     async def close(self) -> None:
         if self._closed:

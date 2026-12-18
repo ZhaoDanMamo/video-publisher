@@ -279,3 +279,7 @@ pub async fn analyze_video(path: &str) -> Result<VideoAnalysis, String> {
 pub async fn allow_asset_file(path: &str) -> Result<(), String> {
     invoke("allow_asset_file", json!({ "path": path })).await
 }
+
+pub async fn refresh_task_status(id: &str) -> Result<Task, String> {
+    invoke("task_refresh_status", json!({ "id": id })).await
+}

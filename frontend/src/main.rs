@@ -92,6 +92,28 @@ fn task_status_class(status: &str) -> &'static str {
     }
 }
 
+/// 任务中心显示用状态：成功任务进一步回显平台审核/发布状态。
+fn task_publish_badge(task: &Task) -> (&'static str, &'static str) {
+    if task.status == "success" {
+        let state = task
+            .result
+            .as_ref()
+            .and_then(|r| r.get("publishStatus"))
+            .and_then(|s| s.get("state"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        match state {
+            "published" => return ("已发布", "badge badge-valid"),
+            "reviewing" => return ("审核中", "badge badge-warn"),
+            "submitted" => return ("已提交", "badge badge-running"),
+            "failed" => return ("平台未通过", "badge badge-invalid"),
+            "draft" => return ("草稿已保存", "badge badge-unknown"),
+            _ => {}
+        }
+    }
+    (task_status_label(&task.status), task_status_class(&task.status))
+}
+
 fn login_status_label(status: &str) -> &'static str {
     match status {
         "starting" => "启动中",
@@ -391,7 +413,7 @@ fn App() -> impl IntoView {
     // 任务与账号轮询（本地 SQLite，开销很小）
     spawn_local(async move {
         loop {
-            gloo_timers::future::TimeoutFuture::new(1500).await;
+            gloo_timers::future::TimeoutFuture::new(600).await;
             if let Ok(list) = fetch_tasks(100).await {
                 if ctx.tasks.get_untracked() != list {
                     ctx.tasks.set(list);
@@ -2050,8 +2072,8 @@ fn TasksView() -> impl IntoView {
                         view! {
                             <For
                                 each=move || if tab.get() == "history" { ctx.history.get() } else { ctx.tasks.get() }
-                                key=|t| (t.id.clone(), t.status.clone(), t.progress, t.updated_at.clone(), t.message.clone())
-                                children=|t| view! { <TaskRow task=t /> }
+                                key=|t| t.id.clone()
+                                children=|t| view! { <TaskRow initial=t /> }
                             />
                         }.into_any()
                     }
@@ -2062,19 +2084,36 @@ fn TasksView() -> impl IntoView {
 }
 
 #[component]
-fn TaskRow(task: Task) -> impl IntoView {
+fn TaskRow(initial: Task) -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
-    let can_cancel = matches!(task.status.as_str(), "queued" | "running");
-    let can_retry = matches!(task.status.as_str(), "failed" | "cancelled");
-    let status_class = task_status_class(&task.status);
-    let status_text = task_status_label(&task.status);
-    let result_pretty = task
-        .result
-        .as_ref()
-        .filter(|v| !v.is_null())
-        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default());
+    let task = RwSignal::new(initial);
+    let task_id = task.get_untracked().id.clone();
+    let result_pretty = Memo::new(move |_| {
+        task.get()
+            .result
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+    });
 
-    let id_cancel = task.id.clone();
+    // 任务列表按 id 复用同一个 TaskRow，进度/状态更新时只更新响应式内容，进度条才能平滑过渡。
+    Effect::new(move |_| {
+        let id = task_id.clone();
+        let found = ctx
+            .tasks
+            .get()
+            .into_iter()
+            .find(|t| t.id == id)
+            .or_else(|| ctx.history.get().into_iter().find(|t| t.id == id));
+        if let Some(t) = found {
+            if task.get_untracked() != t {
+                task.set(t);
+            }
+        }
+    });
+
+    let refreshing = RwSignal::new(false);
+    let id_cancel = task.get_untracked().id.clone();
     let on_cancel = move |_| {
         let id = id_cancel.clone();
         spawn_local(async move {
@@ -2087,7 +2126,7 @@ fn TaskRow(task: Task) -> impl IntoView {
             }
         });
     };
-    let id_retry = task.id.clone();
+    let id_retry = task.get_untracked().id.clone();
     let on_retry = move |_| {
         let id = id_retry.clone();
         spawn_local(async move {
@@ -2100,44 +2139,101 @@ fn TaskRow(task: Task) -> impl IntoView {
             }
         });
     };
+    let id_refresh = task.get_untracked().id.clone();
+    let on_refresh = move |_| {
+        if refreshing.get_untracked() {
+            return;
+        }
+        refreshing.set(true);
+        let id = id_refresh.clone();
+        spawn_local(async move {
+            match refresh_task_status(&id).await {
+                Ok(updated) => {
+                    refreshing.set(false);
+                    let label = updated
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.get("publishStatus"))
+                        .and_then(|s| s.get("label"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("已更新");
+                    show_toast(&ctx, "success", &format!("平台状态：{label}"));
+                    refresh_tasks(ctx);
+                }
+                Err(e) => {
+                    refreshing.set(false);
+                    show_toast(&ctx, "error", &e);
+                }
+            }
+        });
+    };
 
     view! {
         <div class="task-card">
             <div class="task-main">
                 <div class="task-line1">
-                    <span class="color-dot" style=format!("background:{}", platform_color(&task.platform))></span>
-                    <span class="task-platform">{platform_label(&task.platform)}</span>
-                    <span class="task-title">{task.title.clone()}</span>
-                    <span class=status_class>{status_text}</span>
-                    {task.awaiting_input.as_deref().map(|_| view! {
-                        <span class="badge badge-warn">"等待验证码"</span>
-                    })}
+                    <span class="color-dot" style=move || format!("background:{}", platform_color(&task.get().platform))></span>
+                    <span class="task-platform">{move || platform_label(&task.get().platform)}</span>
+                    <span class="task-title">{move || task.get().title.clone()}</span>
+                    <span class=move || task_publish_badge(&task.get()).1>
+                        {move || task_publish_badge(&task.get()).0}
+                    </span>
+                    {move || {
+                        if task.get().awaiting_input.is_some() {
+                            Some(view! { <span class="badge badge-warn">"等待验证码"</span> })
+                        } else {
+                            None
+                        }
+                    }}
                 </div>
                 <div class="task-meta">
-                    <span>{format!("账号：{}", task.account_name)}</span>
+                    <span>{move || format!("账号：{}", task.get().account_name)}</span>
                     <span>"·"</span>
-                    <span>{format!("任务 {}", task.id)}</span>
+                    <span>{move || format!("任务 {}", task.get().id)}</span>
                     <span>"·"</span>
-                    <span>{format!("更新于 {}", short_time(&task.updated_at))}</span>
+                    <span>{move || format!("更新于 {}", short_time(&task.get().updated_at))}</span>
                 </div>
-                <div class="task-msg">{task.message.clone()}</div>
+                <div class="task-msg">{move || task.get().message.clone()}</div>
                 <div class="progress thin">
-                    <div class="progress-bar" style=format!("width:{}%", task.progress.clamp(0, 100))></div>
+                    <div class="progress-bar" style=move || format!("width:{}%", task.get().progress.clamp(0, 100))></div>
                 </div>
-                {result_pretty.map(|pretty| view! {
-                    <details class="task-result">
-                        <summary>"查看结果数据"</summary>
-                        <pre>{pretty}</pre>
-                    </details>
-                })}
+                {move || {
+                    result_pretty.get().map(|pretty| view! {
+                        <details class="task-result">
+                            <summary>"查看结果数据"</summary>
+                            <pre>{pretty}</pre>
+                        </details>
+                    })
+                }}
             </div>
             <div class="task-actions">
-                {can_cancel.then(|| view! {
-                    <button class="btn btn-ghost btn-sm" on:click=on_cancel.clone()>"取消"</button>
-                })}
-                {can_retry.then(|| view! {
-                    <button class="btn btn-ghost btn-sm" on:click=on_retry.clone()>"重试"</button>
-                })}
+                {move || {
+                    let t = task.get();
+                    let can_cancel = matches!(t.status.as_str(), "queued" | "running");
+                    let can_retry = matches!(t.status.as_str(), "failed" | "cancelled");
+                    let is_real = t
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.get("fake"))
+                        .and_then(|v| v.as_bool())
+                        == Some(false);
+                    let can_refresh = t.status == "success"
+                        && is_real
+                        && matches!(t.platform.as_str(), "douyin" | "kuaishou" | "tencent");
+                    view! {
+                        {can_cancel.then(|| view! {
+                            <button class="btn btn-ghost btn-sm" on:click=on_cancel.clone()>"取消"</button>
+                        })}
+                        {can_retry.then(|| view! {
+                            <button class="btn btn-ghost btn-sm" on:click=on_retry.clone()>"重试"</button>
+                        })}
+                        {can_refresh.then(|| view! {
+                            <button class="btn btn-ghost btn-sm" disabled=move || refreshing.get() on:click=on_refresh.clone()>
+                                {move || if refreshing.get() { "刷新中…" } else { "刷新状态" }}
+                            </button>
+                        })}
+                    }
+                }}
             </div>
         </div>
     }

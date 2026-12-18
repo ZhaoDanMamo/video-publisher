@@ -146,11 +146,80 @@ async def test_sms_hook(tmp: Path) -> None:
     print("douyin sms hook smoke -> OK", [e["event"] for e in events])
 
 
+async def test_publish_status_scan(tmp: Path) -> None:
+    import browser_profiles
+    import publish_status
+    from progress import ProgressTracker
+
+    # 进度追踪：阶段推进单调递增、日志关键字映射、结束置 100
+    events: list[tuple[int, str | None]] = []
+    tracker = ProgressTracker(lambda p, m: events.append((p, m)))
+    tracker.stage(10, "正在启动浏览器…", ceiling=16)
+    tracker.on_log_message("🏃 小人开始搬运视频: demo.mp4")
+    tracker.on_log_message("🥳 视频已经传完啦")
+    assert events[-1][0] >= 56 and "上传" in (events[-1][1] or ""), events
+    tracker.finish(True, "完成")
+    assert events[-1] == (100, "完成"), events
+
+    profile = browser_profiles.profile_dir_for(tmp, "douyin", "demo", "acc_status")
+    browser_profiles.apply_persistent_profile(profile)
+    from patchright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True, channel="chromium", args=["--no-sandbox"])
+        context = await browser.new_context()
+        page = await context.new_page()
+        html_review = """
+        <html><body>
+          <div class="work-list">
+            <div class="work-card">
+              <div class="work-title">生日原创</div>
+              <div class="work-status">审核中</div>
+            </div>
+            <div class="work-card">
+              <div class="work-title">旧作品</div>
+              <div class="work-status">已发布</div>
+            </div>
+          </div>
+        </body></html>
+        """
+        await page.route(
+            "https://example.test/works",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="text/html; charset=utf-8",
+                body=html_review.encode("utf-8"),
+            ),
+        )
+        await page.goto("https://example.test/works", wait_until="domcontentloaded")
+        info = await publish_status._scan_page(page, "生日原创", "douyin")
+        assert info and info["state"] == "reviewing" and info["source"] == "title", info
+        assert "审核中" in info["raw"], info
+
+        html_published = html_review.replace("审核中", "已发布")
+        await page.unroute("https://example.test/works")
+        await page.route(
+            "https://example.test/works",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="text/html; charset=utf-8",
+                body=html_published.encode("utf-8"),
+            ),
+        )
+        await page.goto("https://example.test/works", wait_until="domcontentloaded")
+        info2 = await publish_status._scan_page(page, "生日原创", "douyin")
+        assert info2 and info2["state"] == "published", info2
+
+        await browser.close()
+    print("publish status scan + progress tracker smoke -> OK")
+
+
 async def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="vp-worker-smoke-"))
     try:
         await test_persistent_profile(tmp)
         await test_sms_hook(tmp)
+        await test_publish_status_scan(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("WORKER_SMOKE_OK")

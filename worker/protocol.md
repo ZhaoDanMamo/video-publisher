@@ -8,7 +8,7 @@
 ## 调用方式
 
 ```bash
-<python> worker/worker.py <ping|login|check|publish> [--fake]
+<python> worker/worker.py <ping|login|check|publish|status> [--fake]
 ```
 
 环境变量：
@@ -38,7 +38,9 @@
 | `shootDate` / `shootRegion` | 视频号 | 拍摄日期 `YYYY-MM-DD` / 拍摄地点数组 `[国家, 省, 市]`（仅视频标注=内容为自行拍摄时） |
 | `extraStatement` | 微博 | 可选补充声明 |
 
-`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式下登录/检测/发布请求会携带 `accountId`，worker 据此使用 `<数据目录>/browser_profiles/<platform>_<accountId>` 作为该账号的持久化 Chromium 档案目录（Cookie 文件作为种子补齐缺失登录态）。
+`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式 `publish` 的 `result.data.publishStatus` 还会回显平台状态：`{state, label, source, raw, checkedAt}`，`state` 取值 `published`（已发布）/ `reviewing`（审核中/处理中）/ `submitted`（已提交待确认）/ `failed`（平台未通过）/ `draft`（视频号草稿已保存）。`status` 请求携带 `platform`、`accountId`、`accountName`、`title`、`headless`，用于对已完成任务回查平台作品状态（微博暂不支持自动回查），结果同样在 `result.data.publishStatus` 中返回。
+
+真实模式下登录/检测/发布/回查请求会携带 `accountId`，worker 据此使用 `<数据目录>/browser_profiles/<platform>_<accountId>` 作为该账号的持久化 Chromium 档案目录（Cookie 文件作为种子补齐缺失登录态）。
 
 ## 事件（stdout 每行一个 JSON）
 
@@ -46,7 +48,7 @@
 |---|---|---|
 | `status` | `message` | 阶段提示 |
 | `qr` | `pngBase64`, `message?` | 登录二维码（纯 base64，不含 data URL 前缀） |
-| `progress` | `progress` (0-100), `message?` | 发布进度 |
+| `progress` | `progress` (0-100，可为小数), `message?` | 发布进度；worker 通过 `progress.py` 定时小步推进并映射上游日志阶段（受当前阶段上限约束），避免长时间不动后大段跳变 |
 | `sms_required` | `input` (固定 `sms_code`), `message` | 平台要求短信验证码；Rust 将该任务标记为 `awaitingInput = "sms_code"`，桌面端弹出输入框 |
 | `sms_submitted` | `message` | worker 已读取并提交用户输入的验证码，Rust 清除等待状态 |
 | `result` | `ok` (bool), `message`, `data?` | 最终结果，必须最后输出且只输出一次 |
@@ -56,6 +58,12 @@
 - 任务等待验证时，Rust 把 `task.awaitingInput` 设为 `sms_code`；桌面端弹窗通过 `task_submit_sms_code` 命令校验后把 4–8 位数字验证码写入 `<VIDEO_PUBLISHER_DATA_DIR>/verify_code.txt`（0600），并清除等待状态。
 - `worker/douyin_sms.py` 包装上游 `_read_verify_code`：在抖音发布循环中实时读取并删除上述文件；若没有，则兼容读取 `worker/upstream/social-auto-upload/verify_code.txt`；仍没有验证码时输出 `sms_required`（同一轮等待只发一次），读到验证码后输出 `sms_submitted`。如果平台判定验证码错误/过期，下一轮会再次输出 `sms_required` 供重新输入。
 - 发布结束（成功/失败）时 worker 与 Rust 都会清理残留的 `verify_code.txt`。
+
+### 平台发布状态回显
+
+- 真实发布时 `publish_status.py` 注册浏览器上下文关闭前钩子：在提交成功、关闭浏览器前扫描当前管理页/发布结果页的可见状态文本（优先按作品标题定位到对应卡片），并在 `result.data.publishStatus` 中返回 `published` / `reviewing` / `submitted` / `failed` / `draft`。
+- Rust 不改变任务状态（仍为 `success` 表示提交动作完成），但前端任务中心会根据 `result.publishStatus.state` 显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标；任务消息也使用对应文案。
+- 已完成任务可调用 `status` 回查：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；微博暂不支持自动回查，返回错误提示到平台后台查看。
 
 ## 平台键
 

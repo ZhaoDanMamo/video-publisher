@@ -837,7 +837,12 @@ impl Core {
                 let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
                 match ev.get("event").and_then(|v| v.as_str()).unwrap_or("") {
                     "progress" => {
-                        let p = ev.get("progress").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 100);
+                        let p = ev
+                            .get("progress")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0)
+                            .round()
+                            .clamp(0.0, 100.0) as i64;
                         let msg = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let conn = self.db.lock().unwrap();
                         let _ = db::update_task(&conn, &task_id, Some("running"), Some(p), Some(&msg), None);
@@ -1020,6 +1025,72 @@ impl Core {
                 Some("验证码已提交，正在等待平台验证…"),
                 None,
             )?;
+        }
+        self.task_get(id)
+    }
+
+    /// 对已完成任务回查平台作品状态（审核中 / 已发布 / 未通过等），并更新任务结果与消息。
+    pub async fn task_refresh_status(self: &Arc<Self>, id: &str) -> AppResult<Task> {
+        let task = self.task_get(id)?;
+        if task.status != "success" {
+            return Err(AppError::Msg("只有已提交成功的任务可以刷新平台状态".into()));
+        }
+        if !is_valid_platform(&task.platform) {
+            return Err(AppError::Msg(format!("不支持的平台：{}", task.platform)));
+        }
+        if task.platform == "weibo" {
+            return Err(AppError::Msg("微博暂不支持自动回查审核状态，请到微博后台查看".into()));
+        }
+        let settings = self.get_settings()?;
+        if settings.fake_mode {
+            return Err(AppError::Msg("演练模式不支持刷新平台状态".into()));
+        }
+        let (account, cookie_path) = self.prepare_cookie_file(&task.account_id)?;
+        if cookie_path.is_none() {
+            return Err(AppError::Msg("账号未登录，无法刷新平台状态".into()));
+        }
+        let payload = json!({
+            "platform": account.platform,
+            "accountId": account.id,
+            "accountName": account.account_name,
+            "headless": settings.headless,
+            "title": task.title,
+        });
+        let outcome = self
+            .run_worker_json("status", &payload, &settings, Duration::from_secs(150))
+            .await;
+        self.reseal_cookie(&task.account_id);
+        self.cleanup_cookie_file(&task.account_id);
+        let (ok, message, data) = outcome?;
+        if !ok {
+            return Err(AppError::Msg(if message.trim().is_empty() {
+                "刷新平台状态失败".into()
+            } else {
+                message
+            }));
+        }
+        let Some(status) = data.as_ref().and_then(|d| d.get("publishStatus")).cloned() else {
+            return Err(AppError::Msg("worker 未返回平台状态".into()));
+        };
+        let state = status.get("state").and_then(|v| v.as_str()).unwrap_or("unknown");
+        if state == "unknown" {
+            return Err(AppError::Msg("未识别到该作品的平台状态，请稍后重试或到平台后台查看".into()));
+        }
+        let label = status.get("label").and_then(|v| v.as_str()).unwrap_or(state);
+        let pname = platform_name(&task.platform).unwrap_or(&task.platform);
+        let msg = format!("{pname}：平台状态「{label}」");
+        let mut result = task
+            .result
+            .clone()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}));
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("publishStatus".into(), status);
+        }
+        let result_json = result.to_string();
+        {
+            let conn = self.db.lock().unwrap();
+            db::update_task(&conn, id, None, None, Some(&msg), Some(&result_json))?;
         }
         self.task_get(id)
     }
@@ -1407,6 +1478,48 @@ mod tests {
         // 已经在验证中（不再等待）时重复提交被拒绝
         let err = core.task_submit_sms_code(&task.id, "654321").unwrap_err().to_string();
         assert!(err.contains("没有在等待"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 平台状态刷新前置校验：仅成功任务可刷新；微博不支持自动回查；无 Cookie 报错。
+    #[tokio::test]
+    async fn task_refresh_status_validation() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-refresh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        core.update_settings(Settings { fake_mode: true, headless: true, max_history: 50 }).unwrap();
+
+        let task = {
+            let conn = core.db.lock().unwrap();
+            db::create_task(&conn, "douyin", "acc_missing", "tester", "标题", "{}").unwrap()
+        };
+        let err = core.task_refresh_status(&task.id).await.unwrap_err().to_string();
+        assert!(err.contains("只有已提交成功"), "unexpected error: {err}");
+
+        {
+            let conn = core.db.lock().unwrap();
+            db::update_task(&conn, &task.id, Some("success"), Some(100), Some("完成"), Some(r#"{"fake":false}"#)).unwrap();
+        }
+        // 演练模式拒绝刷新
+        let err = core.task_refresh_status(&task.id).await.unwrap_err().to_string();
+        assert!(err.contains("演练模式"), "unexpected error: {err}");
+
+        core.update_settings(Settings { fake_mode: false, headless: true, max_history: 50 }).unwrap();
+        // 无 Cookie/账号不存在时拒绝
+        let err = core.task_refresh_status(&task.id).await.unwrap_err().to_string();
+        assert!(err.contains("账号不存在"), "unexpected error: {err}");
+
+        // 微博不支持自动回查
+        let wb = {
+            let conn = core.db.lock().unwrap();
+            let t = db::create_task(&conn, "weibo", "acc_wb", "wb", "标题", "{}").unwrap();
+            db::update_task(&conn, &t.id, Some("success"), Some(100), Some("完成"), Some(r#"{"fake":false}"#)).unwrap();
+            t
+        };
+        let err = core.task_refresh_status(&wb.id).await.unwrap_err().to_string();
+        assert!(err.contains("微博暂不支持"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
