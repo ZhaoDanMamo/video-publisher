@@ -261,6 +261,84 @@ fn platform_short_note(id: &str) -> &'static str {
     }
 }
 
+fn platform_icon(id: &str) -> &'static str {
+    match id {
+        "douyin" => "♪",
+        "kuaishou" => "∞",
+        "tencent" => "▶",
+        "weibo" => "微",
+        _ => "•",
+    }
+}
+
+/// 平台独立标题输入上限（与融媒宝发布设置一致；视频号独立标题为 0-16 字）。
+fn override_title_limit(id: &str) -> usize {
+    match id {
+        "tencent" => 16,
+        _ => 30,
+    }
+}
+
+/// 平台独立简介输入上限（融媒宝：快手 0/500，其余 0/1000）。
+fn override_desc_limit(id: &str) -> usize {
+    match id {
+        "kuaishou" => 500,
+        _ => 1000,
+    }
+}
+
+/// 与后端 `title_limit` 保持一致：抖音/微博标题最多 30 字；其他平台不限制。
+fn platform_title_limit(id: &str) -> Option<usize> {
+    match id {
+        "douyin" | "weibo" => Some(30),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlatformExtra {
+    title: RwSignal<String>,
+    desc: RwSignal<String>,
+}
+
+impl PlatformExtra {
+    fn new() -> Self {
+        Self {
+            title: RwSignal::new(String::new()),
+            desc: RwSignal::new(String::new()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AllExtras {
+    douyin: PlatformExtra,
+    kuaishou: PlatformExtra,
+    tencent: PlatformExtra,
+    weibo: PlatformExtra,
+}
+
+impl AllExtras {
+    fn new() -> Self {
+        Self {
+            douyin: PlatformExtra::new(),
+            kuaishou: PlatformExtra::new(),
+            tencent: PlatformExtra::new(),
+            weibo: PlatformExtra::new(),
+        }
+    }
+
+    fn for_platform(&self, id: &str) -> Option<PlatformExtra> {
+        match id {
+            "douyin" => Some(self.douyin),
+            "kuaishou" => Some(self.kuaishou),
+            "tencent" => Some(self.tencent),
+            "weibo" => Some(self.weibo),
+            _ => None,
+        }
+    }
+}
+
 fn split_region(raw: &str) -> Vec<String> {
     raw.split(|c: char| c == '/' || c == '／' || c == ',' || c == '，' || c == '>' || c == '→')
         .map(|s| s.trim().to_string())
@@ -577,11 +655,15 @@ fn ToastHost() -> impl IntoView {
 // 发布中心
 // ---------------------------------------------------------------------------
 #[component]
-fn PlatformCard(
+fn PlatformSettings(
     meta: PlatformInfo,
-    selected: RwSignal<bool>,
     account: RwSignal<String>,
     decl: DeclSignals,
+    extra: PlatformExtra,
+    cover_portrait: RwSignal<String>,
+    cover_landscape: RwSignal<String>,
+    video_analysis: RwSignal<Option<VideoAnalysis>>,
+    video_analyzing: RwSignal<bool>,
 ) -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     let pid: &'static str = match meta.id.as_str() {
@@ -606,12 +688,14 @@ fn PlatformCard(
     let supports_extra = dmeta.supports_extra_statement;
     let supports_repost = dmeta.supports_repost_source;
     let supports_shoot = dmeta.supports_shoot_info;
+    let t_limit = override_title_limit(pid);
+    let d_limit = override_desc_limit(pid);
+    let show_frames = RwSignal::new(false);
 
     Effect::new(move |_| {
         let list = ctx.accounts.get();
         let current = account.get_untracked();
-        let valid = !current.is_empty()
-            && list.iter().any(|a| a.id == current && a.platform == pid);
+        let valid = !current.is_empty() && list.iter().any(|a| a.id == current && a.platform == pid);
         if !valid {
             match list.iter().find(|a| a.platform == pid) {
                 Some(first) => account.set(first.id.clone()),
@@ -620,18 +704,41 @@ fn PlatformCard(
         }
     });
 
+    let pick_portrait = move |_| {
+        spawn_local(async move {
+            match pick_file("image").await {
+                Ok(Some(path)) => {
+                    let _ = allow_asset_file(&path).await;
+                    cover_portrait.set(path);
+                }
+                Ok(None) => {}
+                Err(e) => show_toast(&ctx, "error", &e),
+            }
+        });
+    };
+    let pick_landscape = move |_| {
+        spawn_local(async move {
+            match pick_file("image").await {
+                Ok(Some(path)) => {
+                    let _ = allow_asset_file(&path).await;
+                    cover_landscape.set(path);
+                }
+                Ok(None) => {}
+                Err(e) => show_toast(&ctx, "error", &e),
+            }
+        });
+    };
+
     view! {
-        <div class="platform-card" class:selected=move || selected.get() class:disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)>
-            <div class="platform-card-head">
-                <label class="check-wrap">
-                    <input
-                        type="checkbox"
-                        prop:checked=move || selected.get()
-                        on:change=move |ev| selected.set(event_target_checked(&ev))
-                    />
-                    <span class="color-dot" style=format!("background:{color}")></span>
-                    <span class="platform-name">{name}</span>
-                </label>
+        <div class="settings-panel">
+            <div class="settings-head">
+                <div class="settings-platform">
+                    <span class="rail-ico" style=format!("background:{}", color)>{platform_icon(pid)}</span>
+                    <div>
+                        <div class="settings-platform-name">{name.clone()}</div>
+                        <div class="settings-platform-note">{note.clone()}</div>
+                    </div>
+                </div>
                 <span class="account-count">
                     {move || {
                         let n = ctx.accounts.get().iter().filter(|a| a.platform == pid).count();
@@ -639,63 +746,200 @@ fn PlatformCard(
                     }}
                 </span>
             </div>
-            <select
-                class="select"
-                prop:value=move || account.get()
-                on:change=move |ev| account.set(event_target_value(&ev))
-                disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)
-            >
-                <For
-                    each={move || ctx.accounts.get().into_iter().filter(|a| a.platform == pid).collect::<Vec<_>>()}
-                    key=|a| a.id.clone()
-                    children={move |a| view! {
-                        <option value=a.id.clone()>
-                            {format!("{}（{}）", a.account_name, account_status_label(&a.status))}
-                        </option>
-                    }}
-                />
-            </select>
-            <div class="platform-note">{note}</div>
 
-            // ---------------- 作品类型与声明 ----------------
-            <div class="decl-box">
-                <div class="decl-title">
-                    <span>"作品类型与声明"</span>
-                    <span class="decl-current">
-                        {move || {
-                            let mut parts: Vec<String> = Vec::new();
-                            if supports_video_type {
-                                let vt = decl.video_type.get();
-                                if !vt.is_empty() { parts.push(vt); }
-                            }
-                            if supports_original && decl.is_original.get() {
-                                parts.push("原创声明".to_string());
-                            }
-                            let c = decl.content.get();
-                            if !c.is_empty() { parts.push(c); }
-                            parts.join(" · ")
+            <div class="settings-section">
+                <div class="settings-label"><span>"发布账号"</span><span class="req">"*"</span></div>
+                <select
+                    class="select"
+                    prop:value=move || account.get()
+                    on:change=move |ev| account.set(event_target_value(&ev))
+                    disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)
+                >
+                    <option value="">"请选择账号"</option>
+                    <For
+                        each={move || ctx.accounts.get().into_iter().filter(|a| a.platform == pid).collect::<Vec<_>>()}
+                        key=|a| a.id.clone()
+                        children={move |a| view! {
+                            <option value=a.id.clone()>
+                                {format!("{}（{}）", a.account_name, account_status_label(&a.status))}
+                            </option>
                         }}
-                    </span>
-                </div>
+                    />
+                </select>
+            </div>
 
+            <div class="settings-section">
+                <div class="settings-label"><span>"封面"</span><span class="optional">"（四平台共用当前首图）"</span></div>
+                <div class="rmb-cover-row">
+                    <div class="rmb-cover-box">
+                        {move || {
+                            let p = cover_portrait.get();
+                            if p.is_empty() {
+                                view! { <div class="cover-preview-empty">"选择视频后自动抓取首图"</div> }.into_any()
+                            } else {
+                                let src = convert_file_src(&p);
+                                view! { <img class="rmb-cover-img" src=src alt="当前首图" /> }.into_any()
+                            }
+                        }}
+                        <span class="rmb-cover-tag">"3:4 竖版"</span>
+                    </div>
+                    <div class="rmb-cover-actions">
+                        <button
+                            type="button"
+                            class="link-btn"
+                            on:click=move |_| show_frames.update(|v| *v = !*v)
+                        >
+                            {move || if show_frames.get() { "收起截取" } else { "视频中截取" }}
+                        </button>
+                        <button type="button" class="link-btn" on:click=pick_portrait>"上传封面"</button>
+                        <div class="rmb-cover-filename">
+                            {move || {
+                                let p = cover_portrait.get();
+                                if p.is_empty() { "未选择".to_string() } else { file_name(&p) }
+                            }}
+                        </div>
+                    </div>
+                </div>
+                <div class="rmb-landscape-row">
+                    <div class="rmb-landscape-thumb">
+                        {move || {
+                            let p = cover_landscape.get();
+                            if p.is_empty() {
+                                view! { <span>"横版"</span> }.into_any()
+                            } else {
+                                let src = convert_file_src(&p);
+                                view! { <img src=src alt="横版封面" /> }.into_any()
+                            }
+                        }}
+                    </div>
+                    <div class="rmb-landscape-info">
+                        <div>"4:3 横版封面（抖音 / 视频号）"</div>
+                        <span>
+                            {move || {
+                                let p = cover_landscape.get();
+                                if p.is_empty() { "未选择".to_string() } else { file_name(&p) }
+                            }}
+                        </span>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" on:click=pick_landscape>"更换"</button>
+                </div>
+                {move || {
+                    if video_analyzing.get() {
+                        return Some(view! {
+                            <div class="rmb-hint analyzing">
+                                <span class="mini-spinner"></span>
+                                <span>"正在从视频抓取候选封面帧…"</span>
+                            </div>
+                        }.into_any());
+                    }
+                    if !show_frames.get() {
+                        return None;
+                    }
+                    let Some(info) = video_analysis.get() else {
+                        return Some(view! {
+                            <div class="rmb-hint">"请先在左侧选择视频，再使用「视频中截取」选择首图。"</div>
+                        }.into_any());
+                    };
+                    if info.frames.is_empty() {
+                        return None;
+                    }
+                    Some(view! {
+                        <div class="rmb-frame-picker">
+                            <div class="frame-picker-head">
+                                <span>"从视频中截取首图"</span>
+                                <span class="frame-picker-hint">"点击任意帧切换，默认第 1 帧"</span>
+                            </div>
+                            <div class="frame-strip">
+                                <For
+                                    each=move || video_analysis.get().map(|a| a.frames).unwrap_or_default()
+                                    key=|f| f.index
+                                    children={move |f| {
+                                        let f_click = f.clone();
+                                        let active_path = f.portrait_path.clone();
+                                        let thumb = f.thumbnail.clone().unwrap_or_default();
+                                        let time_text = if f.index == 0 { "首帧".to_string() } else { format!("{:.1}s", f.time) };
+                                        let title_text = format!("第 {} 帧 · {:.1}s", f.index + 1, f.time);
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="frame-btn"
+                                                class:active=move || cover_portrait.get() == active_path
+                                                title=title_text
+                                                on:click=move |_| {
+                                                    cover_portrait.set(f_click.portrait_path.clone());
+                                                    cover_landscape.set(f_click.landscape_path.clone());
+                                                }
+                                            >
+                                                <img class="frame-thumb" src=thumb alt="候选封面帧" />
+                                                <span class="frame-time">{time_text}</span>
+                                            </button>
+                                        }
+                                    }}
+                                />
+                            </div>
+                        </div>
+                    }.into_any())
+                }}
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-label"><span>"平台独立标题"</span><span class="optional">"（选填）"</span></div>
+                <div class="input-counter-row">
+                    <input
+                        class="input"
+                        type="text"
+                        placeholder=format!("平台独立标题（0-{}字）", t_limit)
+                        prop:value=move || extra.title.get()
+                        on:input=move |ev| {
+                            let v: String = event_target_value(&ev).chars().take(t_limit).collect();
+                            extra.title.set(v);
+                        }
+                    />
+                    <span class="char-count">{move || format!("{}/{}", extra.title.get().chars().count(), t_limit)}</span>
+                </div>
+                <div class="rmb-hint orange">"若平台独立标题为空，将使用视频默认标题"</div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-label"><span>"独立视频简介"</span><span class="optional">"（选填）"</span></div>
+                <div class="textarea-counter-row">
+                    <textarea
+                        class="textarea"
+                        placeholder="简介内可填写该平台专属描述（留空则使用默认视频简介）"
+                        prop:value=move || extra.desc.get()
+                        on:input=move |ev| {
+                            let v: String = event_target_value(&ev).chars().take(d_limit).collect();
+                            extra.desc.set(v);
+                        }
+                    ></textarea>
+                    <span class="char-count">{move || format!("{}/{}", extra.desc.get().chars().count(), d_limit)}</span>
+                </div>
+                <div class="rmb-hint orange">"若平台独立视频简介为空，将使用默认视频简介"</div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-label"><span>"作品类型与声明"</span><span class="optional">"（按平台真实字段）"</span></div>
                 {if supports_video_type {
                     Some(view! {
                         <div class="decl-field">
-                            <div class="decl-label"><span>"视频类型"</span><span class="req">"*"</span></div>
-                            <div class="seg">
+                            <div class="decl-label"><span>"类型"</span><span class="req">"*"</span></div>
+                            <div class="rmb-radio-group">
                                 <For
                                     each={move || video_type_options.clone()}
                                     key=|o| o.value.clone()
                                     children={move |o| {
-                                        let v_active = o.value.clone();
-                                        let v_click = o.value.clone();
+                                        let v_check = o.value.clone();
+                                        let v_set = o.value.clone();
                                         view! {
-                                            <button
-                                                type="button"
-                                                class="seg-btn"
-                                                class:active=move || decl.video_type.get() == v_active
-                                                on:click=move |_| decl.video_type.set(v_click.clone())
-                                            >{o.label.clone()}</button>
+                                            <label class="rmb-radio">
+                                                <input
+                                                    type="radio"
+                                                    name="weibo-video-type"
+                                                    prop:checked=move || decl.video_type.get() == v_check
+                                                    on:change=move |_| decl.video_type.set(v_set.clone())
+                                                />
+                                                <span>{o.label.clone()}</span>
+                                            </label>
                                         }
                                     }}
                                 />
@@ -733,30 +977,21 @@ fn PlatformCard(
                 {if supports_original {
                     Some(view! {
                         <div class="decl-field">
-                            <div class="decl-label">
-                                <span>"原创声明"</span>
-                                <span class="decl-optional">"转载/二创内容请保持非原创"</span>
-                            </div>
-                            <div class="seg">
-                                <button
-                                    type="button"
-                                    class="seg-btn"
-                                    class:active=move || !decl.is_original.get()
-                                    on:click=move |_| decl.is_original.set(false)
-                                >"非原创"</button>
-                                <button
-                                    type="button"
-                                    class="seg-btn"
-                                    prop:title="开启后需同意《视频号原创声明使用条款》并填写原创类型"
-                                    class:active=move || decl.is_original.get()
-                                    on:click=move |_| {
-                                        if decl.content.get_untracked() == "内容为转载" {
+                            <label class="rmb-check">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || decl.is_original.get()
+                                    on:change=move |ev| {
+                                        let checked = event_target_checked(&ev);
+                                        if checked && decl.content.get_untracked() == "内容为转载" {
                                             decl.content.set("无需标注".to_string());
                                         }
-                                        decl.is_original.set(true);
+                                        decl.is_original.set(checked);
                                     }
-                                >"原创"</button>
-                            </div>
+                                />
+                                <span>"声明原创"</span>
+                                <span class="rmb-warn-inline">"（若账号无原创权限会导致发布失败）"</span>
+                            </label>
                             {move || {
                                 if decl.is_original.get() {
                                     let cats = original_cats.clone();
@@ -880,7 +1115,8 @@ fn PublishView() -> impl IntoView {
     let video_error = RwSignal::new(String::new());
     let title = RwSignal::new(String::new());
     let desc = RwSignal::new(String::new());
-    let tags = RwSignal::new(String::new());
+    let tags = RwSignal::new(Vec::<String>::new());
+    let tag_input = RwSignal::new(String::new());
     let schedule_enabled = RwSignal::new(false);
     let schedule = RwSignal::new(String::new());
     let cover_portrait = RwSignal::new(String::new());
@@ -896,6 +1132,8 @@ fn PublishView() -> impl IntoView {
     let acc_weibo = RwSignal::new(String::new());
     let submitting = RwSignal::new(false);
     let decls = AllDecls::new();
+    let extras = AllExtras::new();
+    let active_platform = RwSignal::new("douyin".to_string());
 
     let pick_video = move |_| {
         spawn_local(async move {
@@ -929,29 +1167,31 @@ fn PublishView() -> impl IntoView {
             }
         });
     };
-    let pick_portrait = move |_| {
-        spawn_local(async move {
-            match pick_file("image").await {
-                Ok(Some(path)) => {
-                    let _ = allow_asset_file(&path).await;
-                    cover_portrait.set(path);
+    let add_tags = move |_| {
+        let raw = tag_input.get_untracked();
+        if raw.trim().is_empty() {
+            return;
+        }
+        let mut overflow = false;
+        tags.update(|list| {
+            for part in raw.split(|c: char| {
+                c == ',' || c == '，' || c == ' ' || c == '#' || c == ';' || c == '；' || c == '\n'
+            }) {
+                let t = part.trim().to_string();
+                if t.is_empty() || list.contains(&t) {
+                    continue;
                 }
-                Ok(None) => {}
-                Err(e) => show_toast(&ctx, "error", &e),
+                if list.len() >= 9 {
+                    overflow = true;
+                    break;
+                }
+                list.push(t);
             }
         });
-    };
-    let pick_landscape = move |_| {
-        spawn_local(async move {
-            match pick_file("image").await {
-                Ok(Some(path)) => {
-                    let _ = allow_asset_file(&path).await;
-                    cover_landscape.set(path);
-                }
-                Ok(None) => {}
-                Err(e) => show_toast(&ctx, "error", &e),
-            }
-        });
+        tag_input.set(String::new());
+        if overflow {
+            show_toast(&ctx, "error", "最多添加 9 个话题标签");
+        }
     };
 
     let apply_original = move |_| {
@@ -1052,10 +1292,6 @@ fn PublishView() -> impl IntoView {
             );
             return;
         }
-        if (sel_weibo.get_untracked() || sel_douyin.get_untracked()) && title_val.chars().count() > 30 {
-            show_toast(&ctx, "error", "抖音/微博标题最多 30 个字，请缩短标题");
-            return;
-        }
         let schedule_on = schedule_enabled.get_untracked();
         let schedule_val = schedule.get_untracked().replace('T', " ");
         if schedule_on && schedule_val.trim().is_empty() {
@@ -1064,9 +1300,9 @@ fn PublishView() -> impl IntoView {
         }
         let tag_vec: Vec<String> = tags
             .get_untracked()
-            .split(|c: char| c == ',' || c == '，' || c == ' ' || c == '#' || c == ';' || c == '；')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .into_iter()
+            .map(|t| t.trim().trim_start_matches('#').to_string())
+            .filter(|t| !t.is_empty())
             .collect();
         let desc_val = desc.get_untracked();
         let portrait = cover_portrait.get_untracked();
@@ -1112,16 +1348,45 @@ fn PublishView() -> impl IntoView {
                 None
             };
             let Some(decl) = decls.for_platform(pid) else { continue };
+            let Some(extra) = extras.for_platform(pid) else { continue };
             let content_decl = decl.content.get_untracked().trim().to_string();
             if content_decl.is_empty() {
                 show_toast(&ctx, "error", &format!("{}：请选择作品类型/声明", platform_label(pid)));
                 return;
             }
+            let override_title = extra.title.get_untracked().trim().to_string();
+            let effective_title = if override_title.is_empty() {
+                title_val.clone()
+            } else {
+                override_title
+            };
+            if let Some(limit) = platform_title_limit(pid) {
+                let count = effective_title.chars().count();
+                if count > limit {
+                    show_toast(
+                        &ctx,
+                        "error",
+                        &format!(
+                            "{}：标题最多 {} 个字（当前 {} 字），可在右侧填写平台独立标题或缩短默认标题",
+                            platform_label(pid),
+                            limit,
+                            count
+                        ),
+                    );
+                    return;
+                }
+            }
+            let override_desc = extra.desc.get_untracked().trim().to_string();
+            let effective_desc = if override_desc.is_empty() {
+                desc_val.clone()
+            } else {
+                override_desc
+            };
             let mut item = json!({
                 "platform": pid,
                 "accountId": acc_id,
-                "title": title_val,
-                "desc": desc_val,
+                "title": effective_title,
+                "desc": effective_desc,
                 "tags": tag_vec,
                 "schedule": schedule_for_platform,
                 "contentDeclaration": content_decl,
@@ -1242,7 +1507,7 @@ fn PublishView() -> impl IntoView {
             <div class="publish-grid">
                 <div class="col-left">
                     <section class="card">
-                        <div class="card-title">"① 选择视频"</div>
+                        <div class="card-title">"视频"</div>
                         <div class="video-pick" class:has-file=move || !video_path.get().is_empty()>
                             <div class="video-pick-icon">"🎬"</div>
                             <div class="video-pick-body">
@@ -1300,7 +1565,7 @@ fn PublishView() -> impl IntoView {
                                                             info.duration, info.width, info.height, info.fps
                                                         )}</span>
                                                         <span class="video-meta-ok">{format!(
-                                                            "已自动抓取 {} 张候选封面，首图可在下方更换",
+                                                            "已自动抓取 {} 张候选封面，可在右侧「封面 → 视频中截取」更换首图",
                                                             info.frames.len()
                                                         )}</span>
                                                     </div>
@@ -1325,25 +1590,28 @@ fn PublishView() -> impl IntoView {
                     </section>
 
                     <section class="card">
-                        <div class="card-title">"② 填写发布文案"</div>
+                        <div class="card-title">"视频信息"</div>
                         <div class="field">
                             <div class="field-label">
-                                <span>"标题"</span>
-                                <span class="field-hint">{move || format!("{} 字", title.get().chars().count())}</span>
+                                <span>"视频标题"</span>
+                                <span class="field-hint">{move || format!("{}/30", title.get().chars().count())}</span>
                             </div>
                             <input
                                 class="input"
                                 type="text"
-                                placeholder="输入视频标题（微博、抖音最多 30 字）"
+                                placeholder="输入视频默认标题（抖音、微博最多 30 字；各平台可单独覆盖）"
                                 prop:value=move || title.get()
                                 on:input=move |ev| title.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
-                            <div class="field-label"><span>"简介 / 描述"</span></div>
+                            <div class="field-label">
+                                <span>"视频简介"</span>
+                                <span class="field-hint">{move || format!("{}/1000", desc.get().chars().count())}</span>
+                            </div>
                             <textarea
-                                class="textarea"
-                                placeholder="补充视频简介（可选）"
+                                class="textarea desc-area"
+                                placeholder="补充视频默认简介（可选）；各平台可在右侧填写独立视频简介覆盖"
                                 prop:value=move || desc.get()
                                 on:input=move |ev| desc.set(event_target_value(&ev))
                             ></textarea>
@@ -1351,17 +1619,43 @@ fn PublishView() -> impl IntoView {
                         <div class="field">
                             <div class="field-label">
                                 <span>"话题标签"</span>
-                                <span class="field-hint">"用逗号或空格分隔，不带 #"</span>
+                                <span class="field-hint">{move || format!("{}/9", tags.get().len())}</span>
                             </div>
-                            <input
-                                class="input"
-                                type="text"
-                                placeholder="例如：生活, 美食, 探店"
-                                prop:value=move || tags.get()
-                                on:input=move |ev| tags.set(event_target_value(&ev))
-                            />
+                            <div class="tag-list">
+                                <For
+                                    each={move || tags.get()}
+                                    key=|t| t.clone()
+                                    children={move |t| {
+                                        let t_remove = t.clone();
+                                        view! {
+                                            <span class="tag-chip">
+                                                <span>{format!("#{}", t)}</span>
+                                                <button
+                                                    type="button"
+                                                    class="tag-remove"
+                                                    title="移除标签"
+                                                    on:click=move |_| {
+                                                        tags.update(|list| list.retain(|x| x != &t_remove));
+                                                    }
+                                                >"×"</button>
+                                            </span>
+                                        }
+                                    }}
+                                />
+                            </div>
+                            <div class="tag-input-row">
+                                <input
+                                    class="input"
+                                    type="text"
+                                    placeholder="输入话题后点击添加（空格 / 逗号可一次添加多个，不带 #）"
+                                    prop:value=move || tag_input.get()
+                                    on:input=move |ev| tag_input.set(event_target_value(&ev))
+                                />
+                                <button class="btn btn-ghost" on:click=add_tags>"添加"</button>
+                            </div>
+                            <div class="rmb-hint">"话题标签最多 9 个，会作为平台话题提交；重复标签自动忽略。"</div>
                         </div>
-                        <div class="field">
+                        <div class="field schedule-field">
                             <label class="check-wrap small">
                                 <input
                                     type="checkbox"
@@ -1379,132 +1673,68 @@ fn PublishView() -> impl IntoView {
                             />
                         </div>
                     </section>
-
-                    <section class="card">
-                        <div class="card-title">"③ 封面 / 首图（自动抓取，可更换）"</div>
-                        <div class="cover-preview-grid">
-                            <div class="cover-preview-card">
-                                <div class="cover-preview-label">"3:4 竖版封面（单封面 / 微博必填）"</div>
-                                <div class="cover-preview-box portrait">
-                                    {move || {
-                                        let p = cover_portrait.get();
-                                        if p.is_empty() {
-                                            view! { <div class="cover-preview-empty">"选择视频后自动抓取首图"</div> }.into_any()
-                                        } else {
-                                            let src = convert_file_src(&p);
-                                            view! { <img class="cover-preview-img" src=src alt="竖版封面预览" /> }.into_any()
-                                        }
-                                    }}
-                                </div>
-                                <div class="cover-pick-row">
-                                    <span class="cover-pick-path">
-                                        {move || {
-                                            let p = cover_portrait.get();
-                                            if p.is_empty() { "尚未选择封面".to_string() } else { file_name(&p) }
-                                        }}
-                                    </span>
-                                    <button class="btn btn-ghost btn-sm" on:click=pick_portrait>
-                                        {move || if cover_portrait.get().is_empty() { "上传封面" } else { "更换图片" }}
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="cover-preview-card">
-                                <div class="cover-preview-label">"4:3 横版封面（抖音 / 视频号）"</div>
-                                <div class="cover-preview-box landscape">
-                                    {move || {
-                                        let p = cover_landscape.get();
-                                        if p.is_empty() {
-                                            view! { <div class="cover-preview-empty">"选择视频后自动抓取首图"</div> }.into_any()
-                                        } else {
-                                            let src = convert_file_src(&p);
-                                            view! { <img class="cover-preview-img" src=src alt="横版封面预览" /> }.into_any()
-                                        }
-                                    }}
-                                </div>
-                                <div class="cover-pick-row">
-                                    <span class="cover-pick-path">
-                                        {move || {
-                                            let p = cover_landscape.get();
-                                            if p.is_empty() { "尚未选择封面".to_string() } else { file_name(&p) }
-                                        }}
-                                    </span>
-                                    <button class="btn btn-ghost btn-sm" on:click=pick_landscape>
-                                        {move || if cover_landscape.get().is_empty() { "上传封面" } else { "更换图片" }}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        {move || {
-                            if video_analyzing.get() {
-                                return Some(view! {
-                                    <div class="frame-strip-hint">
-                                        <span class="mini-spinner"></span>
-                                        <span>"正在从视频抓取候选封面帧…"</span>
-                                    </div>
-                                }.into_any());
-                            }
-                            let info = video_analysis.get()?;
-                            if info.frames.is_empty() {
-                                return None;
-                            }
-                            Some(view! {
-                                <div class="frame-picker">
-                                    <div class="frame-picker-head">
-                                        <span>"首图候选（来自视频自动抓取）"</span>
-                                        <span class="frame-picker-hint">"点击任意帧即可更换首图，默认第 1 帧"</span>
-                                    </div>
-                                    <div class="frame-strip">
-                                        <For
-                                            each=move || video_analysis.get().map(|a| a.frames).unwrap_or_default()
-                                            key=|f| f.index
-                                            children={move |f| {
-                                                let f_click = f.clone();
-                                                let active_path = f.portrait_path.clone();
-                                                let thumb = f.thumbnail.clone().unwrap_or_default();
-                                                let time_text = if f.index == 0 { "首帧".to_string() } else { format!("{:.1}s", f.time) };
-                                                let title_text = format!("第 {} 帧 · {:.1}s", f.index + 1, f.time);
-                                                view! {
-                                                    <button
-                                                        type="button"
-                                                        class="frame-btn"
-                                                        class:active=move || cover_portrait.get() == active_path
-                                                        title=title_text
-                                                        on:click=move |_| {
-                                                            cover_portrait.set(f_click.portrait_path.clone());
-                                                            cover_landscape.set(f_click.landscape_path.clone());
-                                                        }
-                                                    >
-                                                        <img class="frame-thumb" src=thumb alt="候选封面帧" />
-                                                        <span class="frame-time">{time_text}</span>
-                                                    </button>
-                                                }
-                                            }}
-                                        />
-                                    </div>
-                                    <div class="frame-picker-tip">
-                                        "不想用视频帧？可点击上方「更换图片」上传本地封面图；微博需要封面时会自动使用当前首图。"
-                                    </div>
-                                </div>
-                            }.into_any())
-                        }}
-                    </section>
                 </div>
 
                 <div class="col-right">
-                    <section class="card sticky-card">
-                        <div class="card-title">"④ 选择分发平台、账号与作品类型"</div>
-                        <div class="platform-list">
-                            <For
-                                each={move || ctx.platforms.get()}
-                                key=|p| p.id.clone()
-                                children={move |p| {
-                                    let pid = p.id.clone();
-                                    let decl = decls.for_platform(&pid).unwrap_or(decls.douyin);
-                                    let selected = match pid.as_str() {
-                                        "douyin" => sel_douyin,
-                                        "kuaishou" => sel_kuaishou,
-                                        "tencent" => sel_tencent,
-                                        _ => sel_weibo,
+                    <section class="card sticky-card platform-studio">
+                        <div class="studio-head">
+                            <div class="studio-title">"发布设置"</div>
+                            <div class="studio-sub">"勾选要发布的平台，点击图标切换各平台专属设置"</div>
+                        </div>
+                        <div class="studio-main">
+                            <div class="studio-rail">
+                                <For
+                                    each={move || ctx.platforms.get()}
+                                    key=|p| p.id.clone()
+                                    children={move |p| {
+                                        let pid_active = p.id.clone();
+                                        let pid_click = p.id.clone();
+                                        let pid_disabled = p.id.clone();
+                                        let pid_count = p.id.clone();
+                                        let pid_value = p.id.clone();
+                                        let selected = match p.id.as_str() {
+                                            "douyin" => sel_douyin,
+                                            "kuaishou" => sel_kuaishou,
+                                            "tencent" => sel_tencent,
+                                            _ => sel_weibo,
+                                        };
+                                        view! {
+                                            <div
+                                                class="rail-item"
+                                                class:active=move || active_platform.get() == pid_active
+                                                class:disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid_disabled)
+                                                on:click=move |_| active_platform.set(pid_click.clone())
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    class="rail-check"
+                                                    prop:checked=move || selected.get()
+                                                    on:change=move |ev| selected.set(event_target_checked(&ev))
+                                                />
+                                                <span class="rail-ico" style=format!("background:{}", p.color)>{platform_icon(&pid_value)}</span>
+                                                <span class="rail-name">{p.name.clone()}</span>
+                                                <span class="rail-count">
+                                                    {move || {
+                                                        let n = ctx.accounts.get().iter().filter(|a| a.platform == pid_count).count();
+                                                        if n == 0 { "未添加".to_string() } else { format!("{} 个", n) }
+                                                    }}
+                                                </span>
+                                            </div>
+                                        }
+                                    }}
+                                />
+                            </div>
+                            <div class="studio-settings">
+                                {move || {
+                                    let pid = active_platform.get();
+                                    let Some(meta) = ctx.platforms.get().into_iter().find(|p| p.id == pid) else {
+                                        return view! { <div class="empty-inline">"正在加载平台信息…"</div> }.into_any();
+                                    };
+                                    let Some(decl) = decls.for_platform(&pid) else {
+                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
+                                    };
+                                    let Some(extra) = extras.for_platform(&pid) else {
+                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
                                     };
                                     let account = match pid.as_str() {
                                         "douyin" => acc_douyin,
@@ -1512,22 +1742,30 @@ fn PublishView() -> impl IntoView {
                                         "tencent" => acc_tencent,
                                         _ => acc_weibo,
                                     };
-                                    view! { <PlatformCard meta=p selected=selected account=account decl=decl /> }
+                                    view! {
+                                        <PlatformSettings
+                                            meta=meta
+                                            account=account
+                                            decl=decl
+                                            extra=extra
+                                            cover_portrait=cover_portrait
+                                            cover_landscape=cover_landscape
+                                            video_analysis=video_analysis
+                                            video_analyzing=video_analyzing
+                                        />
+                                    }.into_any()
                                 }}
-                            />
-                            {move || {
-                                if ctx.platforms.get().is_empty() {
-                                    Some(view! { <div class="empty-inline">"正在加载平台信息…"</div> })
-                                } else {
-                                    None
-                                }
-                            }}
+                            </div>
                         </div>
-                        <div class="submit-area">
+                        <div class="submit-area studio-footer">
                             {move || {
                                 let over = title.get().chars().count() > 30;
                                 if over && (sel_weibo.get() || sel_douyin.get()) {
-                                    Some(view! { <div class="warn-text">"当前标题超过 30 字，抖音/微博将无法提交"</div> })
+                                    Some(view! {
+                                        <div class="warn-text">
+                                            "默认标题超过 30 字：可在右侧为抖音/微博填写「平台独立标题」，或缩短默认标题"
+                                        </div>
+                                    })
                                 } else {
                                     None
                                 }
@@ -1541,7 +1779,7 @@ fn PublishView() -> impl IntoView {
                                     }
                                 }}
                             </button>
-                            <div class="submit-hint">"任务将在后台按顺序执行；发布前请确认账号登录态有效"</div>
+                            <div class="submit-hint">"任务按顺序在后台执行；可在任务中心查看进度、取消或重试"</div>
                         </div>
                     </section>
                 </div>
