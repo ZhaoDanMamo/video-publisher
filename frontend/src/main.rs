@@ -285,9 +285,9 @@ fn platform_short_note(id: &str) -> &'static str {
 
 fn platform_icon(id: &str) -> &'static str {
     match id {
-        "douyin" => "♪",
-        "kuaishou" => "∞",
-        "tencent" => "▶",
+        "douyin" => "抖",
+        "kuaishou" => "快",
+        "tencent" => "视",
         "weibo" => "微",
         _ => "•",
     }
@@ -371,6 +371,87 @@ fn split_region(raw: &str) -> Vec<String> {
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
+}
+
+/// 统一的线性图标组件（内联 SVG，不依赖图标库）。
+#[component]
+fn Icon(#[prop(into)] name: String) -> impl IntoView {
+    match name.as_str() {
+        "rocket" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/>
+                <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/>
+                <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>
+                <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
+            </svg>
+        }.into_any(),
+        "users" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+        }.into_any(),
+        "tasks" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/>
+                <circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>
+            </svg>
+        }.into_any(),
+        "settings" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/>
+                <path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>
+            </svg>
+        }.into_any(),
+        "video" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/>
+            </svg>
+        }.into_any(),
+        "shield" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>
+            </svg>
+        }.into_any(),
+        "refresh" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+            </svg>
+        }.into_any(),
+        "send" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+            </svg>
+        }.into_any(),
+        "spark" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+            </svg>
+        }.into_any(),
+        "close" => view! {
+            <svg class="svg-icon" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+        }.into_any(),
+        "upload" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>
+            </svg>
+        }.into_any(),
+        "phone" => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>
+            </svg>
+        }.into_any(),
+        _ => view! {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="8"/>
+            </svg>
+        }.into_any(),
+    }
 }
 
 #[component]
@@ -464,52 +545,81 @@ fn App() -> impl IntoView {
 
     let page_title = move || match view.get() {
         View::Publish => "发布中心",
-        View::Accounts => "账号管理",
-        View::Tasks => "任务中心",
-        View::Settings => "设置",
+        View::Accounts => "账号矩阵",
+        View::Tasks => "任务与审核",
+        View::Settings => "系统设置",
+    };
+    let page_sub = move || match view.get() {
+        View::Publish => "上传视频、自动抓取封面并一键分发到四个平台",
+        View::Accounts => "扫码连接平台账号，本地加密保存登录态",
+        View::Tasks => "实时查看发布进度与平台审核状态",
+        View::Settings => "运行模式、Worker 自检与 MCP 接入",
     };
 
     view! {
         <div class="app-shell">
             <aside class="sidebar">
                 <div class="brand">
-                    <div class="brand-logo">"▶"</div>
-                    <div>
+                    <div class="brand-logo"><Icon name="spark"/></div>
+                    <div class="brand-text">
                         <div class="brand-name">"融媒发布台"</div>
-                        <div class="brand-sub">"Rust · 四平台视频分发"</div>
+                        <div class="brand-sub">"MediaFlow Studio"</div>
                     </div>
                 </div>
+                <div class="nav-caption">"工作台"</div>
                 <nav class="nav">
                     <button class="nav-item" class:active=move || view.get() == View::Publish on:click=move |_| view.set(View::Publish)>
-                        <span class="nav-ico">"🚀"</span><span>"发布中心"</span>
+                        <span class="nav-ico"><Icon name="rocket"/></span>
+                        <span class="nav-text">"发布中心"</span>
                     </button>
                     <button class="nav-item" class:active=move || view.get() == View::Accounts on:click=move |_| view.set(View::Accounts)>
-                        <span class="nav-ico">"👤"</span><span>"账号管理"</span>
+                        <span class="nav-ico"><Icon name="users"/></span>
+                        <span class="nav-text">"账号矩阵"</span>
+                        {move || {
+                            let n = ctx.accounts.get().len();
+                            (n > 0).then(|| view! { <span class="nav-num">{n}</span> })
+                        }}
                     </button>
                     <button class="nav-item" class:active=move || view.get() == View::Tasks on:click=move |_| view.set(View::Tasks)>
-                        <span class="nav-ico">"📋"</span><span>"任务中心"</span>
+                        <span class="nav-ico"><Icon name="tasks"/></span>
+                        <span class="nav-text">"任务与审核"</span>
+                        {move || {
+                            let n = ctx.tasks.get().iter().filter(|t| matches!(t.status.as_str(), "queued" | "running")).count();
+                            (n > 0).then(|| view! { <span class="nav-num accent">{n}</span> })
+                        }}
                     </button>
                     <button class="nav-item" class:active=move || view.get() == View::Settings on:click=move |_| view.set(View::Settings)>
-                        <span class="nav-ico">"⚙️"</span><span>"设置"</span>
+                        <span class="nav-ico"><Icon name="settings"/></span>
+                        <span class="nav-text">"系统设置"</span>
                     </button>
                 </nav>
                 <div class="sidebar-foot">
-                    <div class="mode-pill" class:fake=move || ctx.settings.get().fake_mode>
-                        {move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}
+                    <div class="mode-card" class:fake=move || ctx.settings.get().fake_mode>
+                        <div class="mode-card-head">
+                            <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
+                            <span>{move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}</span>
+                        </div>
+                        <div class="mode-card-sub">
+                            {move || if ctx.settings.get().fake_mode { "本地模拟 · 不访问平台" } else { "Chromium 自动化 · 四平台分发" }}
+                        </div>
                     </div>
-                    <div class="foot-note">"数据仅保存在本机 · Cookie 加密"</div>
+                    <div class="foot-note">
+                        <Icon name="shield"/>
+                        <span>"数据仅保存在本机 · Cookie 加密"</span>
+                    </div>
                 </div>
             </aside>
             <main class="main">
                 <header class="topbar">
-                    <div class="topbar-title">{page_title}</div>
+                    <div class="topbar-left">
+                        <div class="topbar-title">{page_title}</div>
+                        <div class="topbar-sub">{page_sub}</div>
+                    </div>
                     <div class="topbar-right">
-                        <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
-                        {move || if ctx.settings.get().fake_mode {
-                            "演练模式：不会访问真实平台"
-                        } else {
-                            "真实模式：本机浏览器自动化"
-                        }}
+                        <div class="mode-chip" class:fake=move || ctx.settings.get().fake_mode>
+                            <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
+                            <span>{move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}</span>
+                        </div>
                     </div>
                 </header>
                 <section class="content">
@@ -601,8 +711,9 @@ fn SmsVerifyOverlay() -> impl IntoView {
                     <div class="modal-mask sms-mask">
                         <div class="modal sms-modal">
                             <div class="sms-head">
-                                <div class="sms-icon">"📱"</div>
+                                <div class="sms-icon"><Icon name="phone"/></div>
                                 <div>
+                                    <div class="modal-kicker">"SECURITY CHECK"</div>
                                     <div class="modal-title">"需要短信验证"</div>
                                     <div class="modal-sub">
                                         {format!("{} · {} · {}", platform_label(&task.platform), task.account_name, task.title)}
@@ -1498,30 +1609,31 @@ fn PublishView() -> impl IntoView {
             <section class="card preset-card">
                 <div class="preset-head">
                     <div>
-                        <div class="card-title preset-title">"作品类型（一键套用四平台）"</div>
-                        <div class="preset-desc">"仿照融媒宝的批量设置：选择原创 / 转载 / AI生成，自动按各平台规则填写右侧声明、标注与视频类型；仍可在对应平台卡片中单独调整。"</div>
+                        <div class="card-kicker">"SMART PRESETS"</div>
+                        <div class="card-title preset-title">"作品类型一键套用"</div>
+                        <div class="preset-desc">"按融媒宝习惯批量设置原创 / 转载 / AI 生成，自动同步四平台声明、标注与视频类型；仍可在右侧单平台微调。"</div>
                     </div>
                 </div>
                 <div class="preset-grid">
                     <button type="button" class="preset-btn preset-original" on:click=apply_original>
-                        <span class="preset-ico">"◎"</span>
+                        <span class="preset-ico">"原"</span>
                         <span class="preset-text">
                             <b>"原创"</b>
-                            <small>"自主创作：不添加 AI/转载声明；视频号开启原创声明（需填原创类型）"</small>
+                            <small>"不添加 AI / 转载声明；视频号自动开启原创声明"</small>
                         </span>
                     </button>
                     <button type="button" class="preset-btn preset-repost" on:click=apply_repost>
-                        <span class="preset-ico">"⇄"</span>
+                        <span class="preset-ico">"转"</span>
                         <span class="preset-text">
                             <b>"转载"</b>
-                            <small>"四平台标记转载 / 素材来源于网络；视频号保持非原创，可填转载来源"</small>
+                            <small>"四平台标记转载或素材来源于网络；视频号保持非原创"</small>
                         </span>
                     </button>
                     <button type="button" class="preset-btn preset-ai" on:click=apply_ai>
-                        <span class="preset-ico">"✦"</span>
+                        <span class="preset-ico">"AI"</span>
                         <span class="preset-text">
                             <b>"AI 生成"</b>
-                            <small>"四平台如实标注含 AI 生成内容（视频号不声明原创，微博视频类型保持原创）"</small>
+                            <small>"四平台如实标注含 AI 生成内容；视频号不声明原创"</small>
                         </span>
                     </button>
                 </div>
@@ -1529,9 +1641,14 @@ fn PublishView() -> impl IntoView {
             <div class="publish-grid">
                 <div class="col-left">
                     <section class="card">
-                        <div class="card-title">"视频"</div>
+                        <div class="card-head">
+                            <div>
+                                <div class="card-title">"视频素材"</div>
+                                <div class="card-subtitle">"支持 mp4 / mov，选择后自动预览并抓取封面候选帧"</div>
+                            </div>
+                        </div>
                         <div class="video-pick" class:has-file=move || !video_path.get().is_empty()>
-                            <div class="video-pick-icon">"🎬"</div>
+                            <div class="video-pick-icon"><Icon name="video"/></div>
                             <div class="video-pick-body">
                                 <div class="video-pick-name">
                                     {move || {
@@ -1542,11 +1659,12 @@ fn PublishView() -> impl IntoView {
                                 <div class="video-pick-path">
                                     {move || {
                                         let p = video_path.get();
-                                        if p.is_empty() { "支持 mp4 / mov，建议使用竖版短视频".to_string() } else { p }
+                                        if p.is_empty() { "点击右侧按钮选择本地视频，或拖放文件到窗口".to_string() } else { p }
                                     }}
                                 </div>
                             </div>
                             <button class="btn btn-ghost" on:click=pick_video>
+                                <Icon name="upload"/>
                                 {move || if video_path.get().is_empty() { "选择视频" } else { "更换视频" }}
                             </button>
                         </div>
@@ -1612,7 +1730,12 @@ fn PublishView() -> impl IntoView {
                     </section>
 
                     <section class="card">
-                        <div class="card-title">"视频信息"</div>
+                        <div class="card-head">
+                            <div>
+                                <div class="card-title">"视频信息"</div>
+                                <div class="card-subtitle">"作为默认标题与简介，各平台可在右侧单独覆盖"</div>
+                            </div>
+                        </div>
                         <div class="field">
                             <div class="field-label">
                                 <span>"视频标题"</span>
@@ -1700,8 +1823,11 @@ fn PublishView() -> impl IntoView {
                 <div class="col-right">
                     <section class="card sticky-card platform-studio">
                         <div class="studio-head">
-                            <div class="studio-title">"发布设置"</div>
-                            <div class="studio-sub">"勾选要发布的平台，点击图标切换各平台专属设置"</div>
+                            <div>
+                                <div class="card-kicker">"PLATFORM SETTINGS"</div>
+                                <div class="studio-title">"发布设置"</div>
+                            </div>
+                            <div class="studio-sub">"勾选平台，点击图标切换专属设置"</div>
                         </div>
                         <div class="studio-main">
                             <div class="studio-rail">
@@ -1792,14 +1918,17 @@ fn PublishView() -> impl IntoView {
                                     None
                                 }
                             }}
-                            <button class="btn btn-primary btn-lg" disabled=move || submitting.get() on:click=submit>
-                                {move || {
-                                    if submitting.get() {
-                                        "正在提交…".to_string()
-                                    } else {
-                                        format!("一键发布到 {} 个平台", selected_count())
-                                    }
-                                }}
+                            <button class="btn btn-primary btn-lg publish-btn" disabled=move || submitting.get() on:click=submit>
+                                <Icon name="send"/>
+                                <span>
+                                    {move || {
+                                        if submitting.get() {
+                                            "正在提交…".to_string()
+                                        } else {
+                                            format!("一键发布到 {} 个平台", selected_count())
+                                        }
+                                    }}
+                                </span>
                             </button>
                             <div class="submit-hint">"任务按顺序在后台执行；可在任务中心查看进度、取消或重试"</div>
                         </div>
@@ -1817,13 +1946,18 @@ fn PublishView() -> impl IntoView {
 fn AccountsView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     view! {
-        <div class="page">
-            <div class="page-head">
-                <div>
-                    <h2>"账号管理"</h2>
-                    <p>"扫码登录一次，登录态以 Keychain + AES-GCM 加密保存在本机；失效后可重新检测或登录。"</p>
+        <div class="page accounts-page">
+            <div class="toolbar">
+                <div class="toolbar-info">
+                    <span class="toolbar-pill">
+                        <span class="live-dot"></span>
+                        {move || format!("{} 个账号在线", ctx.accounts.get().iter().filter(|a| a.status == "valid").count())}
+                    </span>
+                    <span class="toolbar-note">"登录态使用 AES-256-GCM 加密保存在本机"</span>
                 </div>
-                <button class="btn btn-ghost" on:click=move |_| refresh_accounts(ctx)>"刷新"</button>
+                <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_accounts(ctx)>
+                    <Icon name="refresh"/>"刷新"
+                </button>
             </div>
             <div class="account-grid">
                 <For
@@ -1861,15 +1995,25 @@ fn AccountPlatformCard(platform: PlatformInfo) -> impl IntoView {
     };
 
     let pid_list = platform.id.clone();
+    let pid_count = platform.id.clone();
     view! {
         <section class="card account-card">
             <div class="account-card-head">
                 <div class="account-platform">
-                    <span class="color-dot" style=format!("background:{}", platform.color)></span>
-                    <span class="account-platform-name">{platform.name.clone()}</span>
+                    <span class="platform-mark" style=format!("background:{}", platform.color)>{platform_icon(&platform.id)}</span>
+                    <div>
+                        <span class="account-platform-name">{platform.name.clone()}</span>
+                        <div class="account-platform-sub">
+                            {move || {
+                                let n = ctx.accounts.get().iter().filter(|a| a.platform == pid_count).count();
+                                if n == 0 { "尚未连接账号".to_string() } else { format!("{n} 个账号已连接") }
+                            }}
+                        </div>
+                    </div>
                 </div>
                 <button class="btn btn-primary btn-sm" disabled=move || adding.get() on:click=on_add>
-                    {move || if adding.get() { "启动中…" } else { "+ 扫码添加账号" }}
+                    <Icon name="spark"/>
+                    {move || if adding.get() { "启动中…" } else { "扫码登录" }}
                 </button>
             </div>
             <p class="account-hint">{platform.login_hint.clone()}</p>
@@ -1941,8 +2085,17 @@ fn AccountRow(account: Account) -> impl IntoView {
         });
     };
 
+    let avatar: String = account
+        .account_name
+        .chars()
+        .next()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".into())
+        .to_uppercase();
+
     view! {
         <div class="account-row">
+            <div class="account-avatar">{avatar}</div>
             <div class="account-info">
                 <div class="account-name-row">
                     <span class="account-name">{account.account_name.clone()}</span>
@@ -1993,13 +2146,17 @@ fn QrModal() -> impl IntoView {
                 };
                 view! {
                     <div class="modal-mask">
-                        <div class="modal">
+                        <div class="modal qr-modal">
                             <div class="modal-head">
-                                <div>
-                                    <div class="modal-title">{format!("登录{platform}")}</div>
-                                    <div class="modal-sub">{format!("本地账号别名：{}", t.account_name)}</div>
+                                <div class="modal-head-main">
+                                    <span class="platform-mark" style=format!("background:{}", platform_color(&t.platform))>{platform_icon(&t.platform)}</span>
+                                    <div>
+                                        <div class="modal-kicker">"QR LOGIN"</div>
+                                        <div class="modal-title">{format!("登录{platform}")}</div>
+                                        <div class="modal-sub">{format!("本地账号别名：{}", t.account_name)}</div>
+                                    </div>
                                 </div>
-                                <button class="icon-btn" on:click=close>"✕"</button>
+                                <button class="icon-btn" title="关闭" on:click=close><Icon name="close"/></button>
                             </div>
                             <div class="qr-area">
                                 {if let Some(src) = t.qr_data_url.clone() {
@@ -2045,17 +2202,38 @@ fn TasksView() -> impl IntoView {
     let tab = RwSignal::new("all");
 
     view! {
-        <div class="page">
-            <div class="page-head">
-                <div>
-                    <h2>"任务中心"</h2>
-                    <p>"发布任务按提交顺序依次执行；支持取消、重试与历史回看。"</p>
+        <div class="page tasks-page">
+            <div class="toolbar">
+                <div class="tabs">
+                    <button class:active=move || tab.get() == "all" on:click=move |_| tab.set("all")>"全部任务"</button>
+                    <button class:active=move || tab.get() == "history" on:click=move |_| tab.set("history")>"发布历史"</button>
                 </div>
-                <button class="btn btn-ghost" on:click=move |_| refresh_tasks(ctx)>"刷新"</button>
+                <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_tasks(ctx)>
+                    <Icon name="refresh"/>"刷新"
+                </button>
             </div>
-            <div class="tabs">
-                <button class:active=move || tab.get() == "all" on:click=move |_| tab.set("all")>"全部任务"</button>
-                <button class:active=move || tab.get() == "history" on:click=move |_| tab.set("history")>"发布历史"</button>
+            <div class="stats-row">
+                <div class="stat-card">
+                    <div class="stat-label">"进行中"</div>
+                    <div class="stat-value">
+                        {move || ctx.tasks.get().iter().filter(|t| matches!(t.status.as_str(), "queued" | "running")).count()}
+                    </div>
+                    <div class="stat-foot">"排队与发布中的任务"</div>
+                </div>
+                <div class="stat-card success">
+                    <div class="stat-label">"提交成功"</div>
+                    <div class="stat-value">
+                        {move || ctx.tasks.get().iter().filter(|t| t.status == "success").count()}
+                    </div>
+                    <div class="stat-foot">"含平台审核中与已发布"</div>
+                </div>
+                <div class="stat-card danger">
+                    <div class="stat-label">"失败 / 取消"</div>
+                    <div class="stat-value">
+                        {move || ctx.tasks.get().iter().filter(|t| matches!(t.status.as_str(), "failed" | "cancelled")).count()}
+                    </div>
+                    <div class="stat-foot">"可重试或重新提交"</div>
+                </div>
             </div>
             <div class="task-list">
                 {move || {
@@ -2297,15 +2475,19 @@ fn SettingsView() -> impl IntoView {
 
     view! {
         <div class="page settings-page">
-            <div class="page-head">
-                <div>
-                    <h2>"设置"</h2>
-                    <p>"第一版只包含视频发布与 MCP 能力；真实平台发布前请先用测试账号完成实发验收。"</p>
+            <div class="toolbar">
+                <div class="toolbar-info">
+                    <span class="toolbar-pill">
+                        <Icon name="shield"/>
+                        <span>"本地优先 · 数据不出机"</span>
+                    </span>
+                    <span class="toolbar-note">"配置演练 / 真实运行模式、检查 Worker 环境，并复制 MCP 客户端接入配置。"</span>
                 </div>
             </div>
 
             <div class="settings-grid">
                 <section class="card">
+                    <div class="card-kicker">"PREFERENCES"</div>
                     <div class="card-title">"运行模式"</div>
                     <label class="setting-row">
                         <div>
@@ -2334,6 +2516,7 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
+                    <div class="card-kicker">"DIAGNOSTICS"</div>
                     <div class="card-title">"Worker 自检"</div>
                     <p class="setting-desc">"检查 Python worker、patchright 与 social-auto-upload 主线是否就绪（按当前演练/真实模式）。"</p>
                     <button class="btn btn-ghost" disabled=move || ping_running.get() on:click=run_ping>
@@ -2352,6 +2535,7 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
+                    <div class="card-kicker">"SYSTEM"</div>
                     <div class="card-title">"本机信息"</div>
                     <div class="kv"><span>"数据目录"</span><code>{move || info_field(ctx, &["dataDir"])}</code></div>
                     <div class="kv"><span>"Python"</span><code>{move || info_field(ctx, &["worker", "python"])}</code></div>
@@ -2362,6 +2546,7 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
+                    <div class="card-kicker">"INTEGRATION"</div>
                     <div class="card-title">"MCP 接入（Claude Desktop / Codex / OpenCode）"</div>
                     <p class="setting-desc">"在支持 stdio 的 MCP 客户端配置下面这段即可获得 8 个工具：platform_list、account_list、account_check、video_publish、task_list、task_get、task_cancel、publish_history。"</p>
                     <pre class="code-block">{mcp_snippet}</pre>
@@ -2369,6 +2554,7 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
+                    <div class="card-kicker">"ABOUT"</div>
                     <div class="card-title">"关于"</div>
                     <p class="setting-desc">"融媒发布台 v0.1.0 · Tauri 2 + Leptos 0.8（Rust）+ Python worker（patchright）+ social-auto-upload 主线。"</p>
                     <p class="setting-desc">"数据与 Cookie 仅保存在本机；Cookie 使用 Keychain 主密钥 + AES-256-GCM 加密落盘。内部测试版本，未签名分发。"</p>
