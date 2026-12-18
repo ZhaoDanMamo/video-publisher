@@ -49,6 +49,7 @@
 8. **演练模式**：`settings.fake_mode`（初始值可由 `VIDEO_PUBLISHER_FAKE=1` 提供）传给 worker `--fake`，完整跑通登录二维码事件、Cookie 加密、校验、队列、进度、历史，并回显作品类型/声明字段，不访问真实平台。
 9. **账号持久化浏览器档案**：`worker/browser_profiles.py` 在每个真实操作（login/check/publish）导入上游模块前，包装 `patchright.async_api.async_playwright`：上游 `chromium.launch()` 返回的 Browser 代理在 `new_context()` 时改为 `launch_persistent_context(<data_dir>/browser_profiles/<platform>_<accountId>, ...)`，并关闭启动自带的空白页；上游传入的 `storage_state` 作为种子只补齐档案中缺失的 Cookie（`context.add_cookies`）与 localStorage（`add_init_script` 仅写入缺失键），不覆盖持久化档案中较新的状态。登录与发布共用同一档案以保持设备指纹连续；worker 请求携带 `accountId`，Rust 删除账号时同步删除该档案目录；`context.storage_state(path=...)` 仍将刷新后的 Cookie 写回文件供 Rust 重新加密。
 10. **抖音短信二次验证**：`publish` 任务运行中若平台要求短信验证，`worker/douyin_sms.py` 包装上游 `_read_verify_code`：优先实时消费 `<data_dir>/verify_code.txt`（由 Rust `task_submit_sms_code` 校验 4–8 位数字后以 0600 写入），同时兼容上游目录 `verify_code.txt`；没有验证码时输出一次 `sms_required` 事件，读到后输出 `sms_submitted`。Core 在 `tasks` 表新增 `awaiting_input` 列（旧库自动 `ALTER TABLE` 迁移），`sms_required` 置为 `sms_code`、提交/结束/取消/重试时清除；前端在任意页面检测到等待任务即弹出全局验证码输入框，提交后任务继续，无需重建。旧版数据库迁移与状态流转有单测覆盖。
+11. **视频预览与自动封面**：Tauri 开启 `protocol-asset` 特性与 `assetProtocol.enable`；`video_analyze` 命令先对选中视频做 `asset_protocol_scope().allow_file(canonical)` 与 `derived_covers` 目录授权，再在 `spawn_blocking` 中调用 `worker/video_frames.py`（OpenCV）返回 `VideoAnalysis`（时长/分辨率/帧率/6 张候选帧缩略图 data URL 及落盘的 3:4 竖版、4:3 横版裁剪 JPEG 路径）；前端用 `<video controls>` 通过 `convertFileSrc` 播放本地视频，默认把首帧路径写入 `coverPortrait` / `coverLandscape`，点击候选帧或上传本地图片（`allow_asset_file` 授权预览）即可更换首图。`publish_submit` 对 `cover_required` 平台（微博）在未传封面时自动调用 `extract_auto_cover` 抓取首帧兜底，再执行 <5MB 与文件存在性校验。派生封面缓存位于 `<data_dir>/derived_covers/v_<hash>/`。
 
 ## 平台映射
 
@@ -67,7 +68,7 @@
 - `tasks(id, platform, account_id, account_name, title, status, progress, message, payload_json, result_json, awaiting_input, created_at, updated_at)`；`awaiting_input` 为 `sms_code` 时表示任务正在等待用户输入短信验证码（旧库启动时自动补列）。
 - `settings(key, value)`：`fake_mode`、`headless`、`max_history`。
 - `drafts(id, name, payload_json, created_at, updated_at)`（后端就绪，前端待接）。
-- 文件系统：`cookies/`（运行期临时明文 Cookie，0600）、`qrcodes/`、`browser_profiles/<platform>_<accountId>/`（账号持久化 Chromium 档案，删除账号时清理）、`verify_code.txt`（运行短信验证时的临时验证码文件，0600，任务结束清理）。
+- 文件系统：`cookies/`（运行期临时明文 Cookie，0600）、`qrcodes/`、`browser_profiles/<platform>_<accountId>/`（账号持久化 Chromium 档案，删除账号时清理）、`verify_code.txt`（运行短信验证时的临时验证码文件，0600，任务结束清理）、`derived_covers/v_<hash>/`（视频自动抓取的候选封面与裁剪封面缓存）。
 
 ## 后续演进
 

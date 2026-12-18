@@ -174,6 +174,50 @@ async fn pick_file(app: tauri::AppHandle, kind: Option<String>) -> AppResult<Opt
     }
 }
 
+/// 分析本地视频：返回时长/分辨率与候选封面帧，并授权 WebView 通过 asset 协议播放该视频。
+#[tauri::command]
+async fn video_analyze(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Core>>,
+    path: String,
+) -> AppResult<VideoAnalysis> {
+    let path = path.trim().to_string();
+    if !std::path::Path::new(&path).is_file() {
+        return Err(AppError::Msg(format!("视频文件不存在：{path}")));
+    }
+    // asset 协议校验时会对路径做 canonicalize，这里用同样的真实路径授权，避免符号链接导致 403
+    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| std::path::PathBuf::from(&path));
+    app.asset_protocol_scope()
+        .allow_file(&canonical)
+        .map_err(|e| AppError::Msg(format!("无法授权预览本地视频：{e}")))?;
+    let derived = state.inner().data_dir.join("derived_covers");
+    let _ = std::fs::create_dir_all(&derived);
+    let derived = std::fs::canonicalize(&derived).unwrap_or(derived);
+    app.asset_protocol_scope()
+        .allow_directory(&derived, true)
+        .map_err(|e| AppError::Msg(format!("无法授权预览封面：{e}")))?;
+    let core = Arc::clone(state.inner());
+    let analyze_path = path.clone();
+    let mut analysis = tokio::task::spawn_blocking(move || core.analyze_video(&analyze_path))
+        .await
+        .map_err(|e| AppError::Msg(format!("视频分析任务失败：{e}")))??;
+    analysis.path = path;
+    Ok(analysis)
+}
+
+/// 授权 WebView 通过 asset 协议预览用户手动选择的本地图片（封面）。
+#[tauri::command]
+fn allow_asset_file(app: tauri::AppHandle, path: String) -> AppResult<()> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(());
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+    app.asset_protocol_scope()
+        .allow_file(&canonical)
+        .map_err(|e| AppError::Msg(format!("无法授权预览本地图片：{e}")))
+}
+
 pub fn run_app() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -213,6 +257,8 @@ pub fn run_app() {
             draft_save,
             draft_delete,
             pick_file,
+            video_analyze,
+            allow_asset_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running video-publisher");

@@ -6,7 +6,9 @@ use crate::worker::{terminate_process_group, WorkerConfig};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -456,6 +458,153 @@ impl Core {
     }
 
     // ------------------------------------------------------------------
+    // Video analysis / auto cover
+    // ------------------------------------------------------------------
+    fn video_cache_key(video: &Path) -> String {
+        use std::hash::{Hash, Hasher};
+        let meta = std::fs::metadata(video).ok();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        video.to_string_lossy().hash(&mut hasher);
+        if let Some(meta) = meta {
+            meta.len().hash(&mut hasher);
+            if let Ok(modified) = meta.modified() {
+                if let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    elapsed.as_secs().hash(&mut hasher);
+                    elapsed.subsec_nanos().hash(&mut hasher);
+                }
+            }
+        }
+        format!("{:016x}", hasher.finish())
+    }
+
+    fn video_frames_script(&self) -> PathBuf {
+        self.worker
+            .script
+            .parent()
+            .map(|dir| dir.join("video_frames.py"))
+            .unwrap_or_else(|| PathBuf::from("worker/video_frames.py"))
+    }
+
+    fn run_video_frames_script(
+        &self,
+        video: &Path,
+        out_dir: &Path,
+        prefix: &str,
+        count: usize,
+        thumbnails: bool,
+    ) -> AppResult<Value> {
+        let script = self.video_frames_script();
+        if !script.is_file() {
+            return Err(AppError::Msg(format!("缺少视频分析脚本：{}", script.display())));
+        }
+        let payload = json!({
+            "video": video.to_string_lossy(),
+            "outDir": out_dir.to_string_lossy(),
+            "prefix": prefix,
+            "count": count,
+            "thumbnails": thumbnails,
+        });
+        let mut child = std::process::Command::new(&self.worker.python)
+            .arg(&script)
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                AppError::Msg(format!(
+                    "无法启动视频分析脚本（{}）：{e}",
+                    self.worker.python.display()
+                ))
+            })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.to_string().as_bytes());
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| AppError::Msg(format!("视频分析脚本执行失败：{e}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let parsed: Value = serde_json::from_str(stdout.trim()).map_err(|_| {
+            let extra = if stderr.trim().is_empty() {
+                String::new()
+            } else {
+                format!("（{}）", stderr.trim())
+            };
+            AppError::Msg(format!("视频分析脚本输出异常：{}{}", stdout.trim(), extra))
+        })?;
+        if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            let msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("视频分析失败");
+            return Err(AppError::Msg(msg.to_string()));
+        }
+        Ok(parsed)
+    }
+
+    /// 分析本地视频：返回时长/分辨率/帧率与若干候选封面帧（含 3:4 / 4:3 裁剪文件与缩略图）。
+    pub fn analyze_video(&self, video_path: &str) -> AppResult<VideoAnalysis> {
+        let video_path = video_path.trim();
+        let video = Path::new(video_path);
+        if !video.is_file() {
+            return Err(AppError::Msg(format!("视频文件不存在：{video_path}")));
+        }
+        let key = Self::video_cache_key(video);
+        let out_dir = self.data_dir.join("derived_covers").join(format!("v_{key}"));
+        let value = self.run_video_frames_script(video, &out_dir, "frame", 6, true)?;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct FramesOutput {
+            duration: f64,
+            fps: f64,
+            width: u32,
+            height: u32,
+            frames: Vec<VideoFrame>,
+        }
+        let parsed: FramesOutput = serde_json::from_value(value)
+            .map_err(|e| AppError::Msg(format!("解析视频分析结果失败：{e}")))?;
+        if parsed.frames.is_empty() {
+            return Err(AppError::Msg("未能从视频抓取到可用画面".into()));
+        }
+        let poster = parsed.frames.first().and_then(|f| f.thumbnail.clone());
+        Ok(VideoAnalysis {
+            path: video_path.to_string(),
+            duration: parsed.duration,
+            fps: parsed.fps,
+            width: parsed.width,
+            height: parsed.height,
+            frames: parsed.frames,
+            poster,
+        })
+    }
+
+    /// 自动抓取视频首帧作为封面，返回生成并裁剪好的竖版封面文件路径。
+    pub fn extract_auto_cover(&self, video_path: &str) -> AppResult<String> {
+        let video_path = video_path.trim();
+        let video = Path::new(video_path);
+        if !video.is_file() {
+            return Err(AppError::Msg(format!("视频文件不存在：{video_path}")));
+        }
+        let key = Self::video_cache_key(video);
+        let out_dir = self.data_dir.join("derived_covers").join(format!("v_{key}"));
+        let value = self.run_video_frames_script(video, &out_dir, "frame", 1, false)?;
+        let path = value
+            .get("frames")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|f| f.get("portraitPath"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if path.is_empty() || !Path::new(&path).is_file() {
+            return Err(AppError::Msg("自动抓取封面失败（未生成封面文件）".into()));
+        }
+        Ok(path)
+    }
+
+    // ------------------------------------------------------------------
     // Publish / tasks
     // ------------------------------------------------------------------
     pub fn publish_submit(self: &Arc<Self>, req: PublishRequest) -> AppResult<PublishResult> {
@@ -512,16 +661,25 @@ impl Core {
                 chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
                     .map_err(|_| AppError::Msg(format!("{label}：定时时间格式应为 YYYY-MM-DD HH:MM")))?;
             }
-            let weibo_cover = clean_opt(&item.cover).or_else(|| clean_opt(&item.cover_portrait));
-            if cover_required(platform) && weibo_cover.is_none() {
-                return Err(AppError::Msg(format!(
-                    "{label}：发布视频必须上传封面图（选择 3:4 竖版封面即可）"
-                )));
+            let effective_cover = clean_opt(&item.cover);
+            let effective_portrait = clean_opt(&item.cover_portrait);
+            let effective_landscape = clean_opt(&item.cover_landscape);
+            let mut effective_cover = effective_cover;
+            if cover_required(platform) && effective_cover.is_none() && effective_portrait.is_none() {
+                if settings.fake_mode && !Path::new(&video).is_file() {
+                    return Err(AppError::Msg(format!(
+                        "{label}：发布视频必须上传封面图（选择 3:4 竖版封面，或选择有效视频后自动抓取）"
+                    )));
+                }
+                let auto = self.extract_auto_cover(&video).map_err(|e| {
+                    AppError::Msg(format!("{label}：未上传封面且自动抓取封面失败：{e}"))
+                })?;
+                effective_cover = Some(auto);
             }
             for (field_label, p) in [
-                ("封面", &item.cover),
-                ("横版封面", &item.cover_landscape),
-                ("竖版封面", &item.cover_portrait),
+                ("封面", &effective_cover),
+                ("横版封面", &effective_landscape),
+                ("竖版封面", &effective_portrait),
             ] {
                 if let Some(p) = p.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     let path = Path::new(p);
@@ -532,8 +690,8 @@ impl Core {
             }
             if platform == "weibo" {
                 for (field_label, p) in [
-                    ("封面", &item.cover),
-                    ("竖版封面", &item.cover_portrait),
+                    ("封面", &effective_cover),
+                    ("竖版封面", &effective_portrait),
                 ] {
                     if let Some(p) = p.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                         if let Ok(meta) = std::fs::metadata(p) {
@@ -561,9 +719,9 @@ impl Core {
                 "desc": item.desc.trim(),
                 "tags": tags,
                 "schedule": schedule,
-                "cover": clean_opt(&item.cover),
-                "coverPortrait": clean_opt(&item.cover_portrait),
-                "coverLandscape": clean_opt(&item.cover_landscape),
+                "cover": effective_cover,
+                "coverPortrait": effective_portrait,
+                "coverLandscape": effective_landscape,
                 "collection": clean_opt(&item.collection),
                 "shortTitle": clean_opt(&item.short_title),
                 "contentDeclaration": decl.content_declaration,
@@ -1278,6 +1436,89 @@ mod tests {
         let after = core.task_get(&task.id).unwrap();
         assert_eq!(after.status, "failed");
         assert!(after.message.contains("无法启动任务调度"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 视频分析（候选帧 + 裁剪封面）与微博缺失封面时自动抓取首帧。
+    #[test]
+    fn video_analyze_and_auto_cover_flow() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-video-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+
+        // 用项目 venv 内的 OpenCV 生成一段 1 秒测试视频
+        let video = dir.join("sample.mp4");
+        let py = r#"
+import cv2, sys, numpy as np
+path = sys.argv[1]
+w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (180, 320))
+assert w.isOpened()
+for i in range(12):
+    frame = np.zeros((320, 180, 3), dtype=np.uint8)
+    frame[:, :, 0] = i * 18
+    frame[:, :, 1] = 140
+    w.write(frame)
+w.release()
+"#;
+        let status = std::process::Command::new(&core.worker.python)
+            .arg("-c")
+            .arg(py)
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to generate sample video");
+
+        let analysis = core.analyze_video(video.to_str().unwrap()).unwrap();
+        assert_eq!(analysis.width, 180);
+        assert_eq!(analysis.height, 320);
+        assert_eq!(analysis.frames.len(), 6);
+        assert!(analysis
+            .poster
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/jpeg;base64,"));
+        for frame in &analysis.frames {
+            assert!(Path::new(&frame.portrait_path).is_file());
+            assert!(Path::new(&frame.landscape_path).is_file());
+            assert!(frame
+                .thumbnail
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("data:image/jpeg;base64,"));
+        }
+
+        let auto = core.extract_auto_cover(video.to_str().unwrap()).unwrap();
+        assert!(Path::new(&auto).is_file());
+
+        // 真实模式下微博不传封面：应自动抓帧并写入 payload
+        core.update_settings(Settings {
+            fake_mode: false,
+            headless: true,
+            max_history: 50,
+        })
+        .unwrap();
+        {
+            let conn = core.db.lock().unwrap();
+            db::upsert_account(&conn, "acc_wb_auto", "weibo", "wb_auto", "wb_auto", "weibo_wb_auto.json", b"blob").unwrap();
+        }
+        let res = core
+            .publish_submit(PublishRequest {
+                video_path: video.to_string_lossy().to_string(),
+                auto_start: false,
+                items: vec![PublishItem {
+                    platform: "weibo".into(),
+                    account_id: "acc_wb_auto".into(),
+                    title: "自动封面测试".into(),
+                    ..Default::default()
+                }],
+            })
+            .unwrap();
+        let task = core.task_get(&res.task_ids[0]).unwrap();
+        let payload = task.payload.unwrap();
+        let cover = payload.get("cover").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(Path::new(cover).is_file(), "auto cover missing: {cover}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

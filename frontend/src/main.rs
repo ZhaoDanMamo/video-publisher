@@ -875,6 +875,9 @@ fn PublishView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
 
     let video_path = RwSignal::new(String::new());
+    let video_analysis = RwSignal::new(Option::<VideoAnalysis>::None);
+    let video_analyzing = RwSignal::new(false);
+    let video_error = RwSignal::new(String::new());
     let title = RwSignal::new(String::new());
     let desc = RwSignal::new(String::new());
     let tags = RwSignal::new(String::new());
@@ -897,7 +900,30 @@ fn PublishView() -> impl IntoView {
     let pick_video = move |_| {
         spawn_local(async move {
             match pick_file("video").await {
-                Ok(Some(path)) => video_path.set(path),
+                Ok(Some(path)) => {
+                    // 先授权 asset 协议，确保 <video> 立即加载成功
+                    let _ = allow_asset_file(&path).await;
+                    video_path.set(path.clone());
+                    video_analysis.set(None);
+                    video_error.set(String::new());
+                    cover_portrait.set(String::new());
+                    cover_landscape.set(String::new());
+                    video_analyzing.set(true);
+                    match analyze_video(&path).await {
+                        Ok(info) => {
+                            if let Some(first) = info.frames.first() {
+                                cover_portrait.set(first.portrait_path.clone());
+                                cover_landscape.set(first.landscape_path.clone());
+                            }
+                            video_analysis.set(Some(info));
+                            video_analyzing.set(false);
+                        }
+                        Err(e) => {
+                            video_analyzing.set(false);
+                            video_error.set(e);
+                        }
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => show_toast(&ctx, "error", &e),
             }
@@ -906,7 +932,10 @@ fn PublishView() -> impl IntoView {
     let pick_portrait = move |_| {
         spawn_local(async move {
             match pick_file("image").await {
-                Ok(Some(path)) => cover_portrait.set(path),
+                Ok(Some(path)) => {
+                    let _ = allow_asset_file(&path).await;
+                    cover_portrait.set(path);
+                }
                 Ok(None) => {}
                 Err(e) => show_toast(&ctx, "error", &e),
             }
@@ -915,7 +944,10 @@ fn PublishView() -> impl IntoView {
     let pick_landscape = move |_| {
         spawn_local(async move {
             match pick_file("image").await {
-                Ok(Some(path)) => cover_landscape.set(path),
+                Ok(Some(path)) => {
+                    let _ = allow_asset_file(&path).await;
+                    cover_landscape.set(path);
+                }
                 Ok(None) => {}
                 Err(e) => show_toast(&ctx, "error", &e),
             }
@@ -978,6 +1010,10 @@ fn PublishView() -> impl IntoView {
             show_toast(&ctx, "error", "请先选择要发布的视频文件");
             return;
         }
+        if video_analyzing.get_untracked() {
+            show_toast(&ctx, "error", "正在分析视频并自动抓取封面，请稍候…");
+            return;
+        }
         let title_val = title.get_untracked().trim().to_string();
         if title_val.is_empty() {
             show_toast(&ctx, "error", "请填写视频标题");
@@ -1037,7 +1073,7 @@ fn PublishView() -> impl IntoView {
         let landscape = cover_landscape.get_untracked();
 
         if sel_weibo.get_untracked() && portrait.trim().is_empty() {
-            show_toast(&ctx, "error", "微博：发布视频必须上传封面图，请选择「3:4 竖版封面」");
+            show_toast(&ctx, "error", "微博：发布视频需要封面图，请等待自动抓取或上传自定义封面");
             return;
         }
         if sel_tencent.get_untracked() {
@@ -1227,6 +1263,65 @@ fn PublishView() -> impl IntoView {
                                 {move || if video_path.get().is_empty() { "选择视频" } else { "更换视频" }}
                             </button>
                         </div>
+                        {move || {
+                            let p = video_path.get();
+                            if p.is_empty() {
+                                return None;
+                            }
+                            let src = convert_file_src(&p);
+                            let poster = video_analysis
+                                .get()
+                                .and_then(|a| a.poster)
+                                .unwrap_or_default();
+                            Some(view! {
+                                <div class="video-preview-wrap">
+                                    <video
+                                        class="video-preview"
+                                        controls=true
+                                        preload="metadata"
+                                        playsinline=true
+                                        src=src
+                                        poster=poster
+                                    ></video>
+                                    <div class="video-preview-meta">
+                                        {move || {
+                                            if video_analyzing.get() {
+                                                view! {
+                                                    <div class="video-meta-row analyzing">
+                                                        <span class="mini-spinner"></span>
+                                                        <span>"正在分析视频并自动抓取封面帧…"</span>
+                                                    </div>
+                                                }.into_any()
+                                            } else if let Some(info) = video_analysis.get() {
+                                                view! {
+                                                    <div class="video-meta-row">
+                                                        <span>{format!(
+                                                            "时长 {:.1}s · {}×{} · {:.0} fps",
+                                                            info.duration, info.width, info.height, info.fps
+                                                        )}</span>
+                                                        <span class="video-meta-ok">{format!(
+                                                            "已自动抓取 {} 张候选封面，首图可在下方更换",
+                                                            info.frames.len()
+                                                        )}</span>
+                                                    </div>
+                                                }.into_any()
+                                            } else {
+                                                let err = video_error.get();
+                                                if err.is_empty() {
+                                                    view! { <div class="video-meta-row">"等待分析视频…"</div> }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <div class="video-meta-row error">
+                                                            <span>{format!("自动抓取封面失败：{err}")}</span>
+                                                        </div>
+                                                    }.into_any()
+                                                }
+                                            }
+                                        }}
+                                    </div>
+                                </div>
+                            })
+                        }}
                     </section>
 
                     <section class="card">
@@ -1286,33 +1381,112 @@ fn PublishView() -> impl IntoView {
                     </section>
 
                     <section class="card">
-                        <div class="card-title">"③ 封面（微博必填，其余可选）"</div>
-                        <div class="cover-row">
-                            <div class="cover-pick">
-                                <div class="cover-pick-body">
-                                    <div class="cover-pick-label">"3:4 竖版封面（单封面）"</div>
-                                    <div class="cover-pick-path">
+                        <div class="card-title">"③ 封面 / 首图（自动抓取，可更换）"</div>
+                        <div class="cover-preview-grid">
+                            <div class="cover-preview-card">
+                                <div class="cover-preview-label">"3:4 竖版封面（单封面 / 微博必填）"</div>
+                                <div class="cover-preview-box portrait">
+                                    {move || {
+                                        let p = cover_portrait.get();
+                                        if p.is_empty() {
+                                            view! { <div class="cover-preview-empty">"选择视频后自动抓取首图"</div> }.into_any()
+                                        } else {
+                                            let src = convert_file_src(&p);
+                                            view! { <img class="cover-preview-img" src=src alt="竖版封面预览" /> }.into_any()
+                                        }
+                                    }}
+                                </div>
+                                <div class="cover-pick-row">
+                                    <span class="cover-pick-path">
                                         {move || {
                                             let p = cover_portrait.get();
-                                            if p.is_empty() { "未选择（微博必填；抖音 / 快手 / 视频号可选）".to_string() } else { file_name(&p) }
+                                            if p.is_empty() { "尚未选择封面".to_string() } else { file_name(&p) }
                                         }}
-                                    </div>
+                                    </span>
+                                    <button class="btn btn-ghost btn-sm" on:click=pick_portrait>
+                                        {move || if cover_portrait.get().is_empty() { "上传封面" } else { "更换图片" }}
+                                    </button>
                                 </div>
-                                <button class="btn btn-ghost btn-sm" on:click=pick_portrait>"选择"</button>
                             </div>
-                            <div class="cover-pick">
-                                <div class="cover-pick-body">
-                                    <div class="cover-pick-label">"4:3 横版封面"</div>
-                                    <div class="cover-pick-path">
+                            <div class="cover-preview-card">
+                                <div class="cover-preview-label">"4:3 横版封面（抖音 / 视频号）"</div>
+                                <div class="cover-preview-box landscape">
+                                    {move || {
+                                        let p = cover_landscape.get();
+                                        if p.is_empty() {
+                                            view! { <div class="cover-preview-empty">"选择视频后自动抓取首图"</div> }.into_any()
+                                        } else {
+                                            let src = convert_file_src(&p);
+                                            view! { <img class="cover-preview-img" src=src alt="横版封面预览" /> }.into_any()
+                                        }
+                                    }}
+                                </div>
+                                <div class="cover-pick-row">
+                                    <span class="cover-pick-path">
                                         {move || {
                                             let p = cover_landscape.get();
-                                            if p.is_empty() { "未选择（抖音 / 视频号）".to_string() } else { file_name(&p) }
+                                            if p.is_empty() { "尚未选择封面".to_string() } else { file_name(&p) }
                                         }}
-                                    </div>
+                                    </span>
+                                    <button class="btn btn-ghost btn-sm" on:click=pick_landscape>
+                                        {move || if cover_landscape.get().is_empty() { "上传封面" } else { "更换图片" }}
+                                    </button>
                                 </div>
-                                <button class="btn btn-ghost btn-sm" on:click=pick_landscape>"选择"</button>
                             </div>
                         </div>
+                        {move || {
+                            if video_analyzing.get() {
+                                return Some(view! {
+                                    <div class="frame-strip-hint">
+                                        <span class="mini-spinner"></span>
+                                        <span>"正在从视频抓取候选封面帧…"</span>
+                                    </div>
+                                }.into_any());
+                            }
+                            let info = video_analysis.get()?;
+                            if info.frames.is_empty() {
+                                return None;
+                            }
+                            Some(view! {
+                                <div class="frame-picker">
+                                    <div class="frame-picker-head">
+                                        <span>"首图候选（来自视频自动抓取）"</span>
+                                        <span class="frame-picker-hint">"点击任意帧即可更换首图，默认第 1 帧"</span>
+                                    </div>
+                                    <div class="frame-strip">
+                                        <For
+                                            each=move || video_analysis.get().map(|a| a.frames).unwrap_or_default()
+                                            key=|f| f.index
+                                            children={move |f| {
+                                                let f_click = f.clone();
+                                                let active_path = f.portrait_path.clone();
+                                                let thumb = f.thumbnail.clone().unwrap_or_default();
+                                                let time_text = if f.index == 0 { "首帧".to_string() } else { format!("{:.1}s", f.time) };
+                                                let title_text = format!("第 {} 帧 · {:.1}s", f.index + 1, f.time);
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="frame-btn"
+                                                        class:active=move || cover_portrait.get() == active_path
+                                                        title=title_text
+                                                        on:click=move |_| {
+                                                            cover_portrait.set(f_click.portrait_path.clone());
+                                                            cover_landscape.set(f_click.landscape_path.clone());
+                                                        }
+                                                    >
+                                                        <img class="frame-thumb" src=thumb alt="候选封面帧" />
+                                                        <span class="frame-time">{time_text}</span>
+                                                    </button>
+                                                }
+                                            }}
+                                        />
+                                    </div>
+                                    <div class="frame-picker-tip">
+                                        "不想用视频帧？可点击上方「更换图片」上传本地封面图；微博需要封面时会自动使用当前首图。"
+                                    </div>
+                                </div>
+                            }.into_any())
+                        }}
                     </section>
                 </div>
 

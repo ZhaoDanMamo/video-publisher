@@ -443,6 +443,31 @@ pub struct Task {
     pub updated_at: String,
 }
 
+/// 从视频中抓取的一帧候选封面（含 3:4 竖版与 4:3 横版裁剪文件，以及用于界面展示的缩略图 data URL）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFrame {
+    pub index: usize,
+    pub time: f64,
+    pub portrait_path: String,
+    pub landscape_path: String,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoAnalysis {
+    pub path: String,
+    pub duration: f64,
+    pub fps: f64,
+    pub width: u32,
+    pub height: u32,
+    pub frames: Vec<VideoFrame>,
+    /// 首帧缩略图 data URL，用于 `<video poster>` 立即展示
+    pub poster: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishItem {

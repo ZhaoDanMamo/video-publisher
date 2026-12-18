@@ -144,7 +144,7 @@ impl McpServer {
         serde_json::to_string_pretty(&account).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "提交多平台视频发布任务。每项包含平台、账号与各自的标题/简介/话题/封面/定时/作品类型声明等。发布前请先调用 platform_list（查看各平台 declaration 选项与 original/repost/ai 预设）和 account_list；不传 content_declaration 时使用平台默认（不声明）。默认立即返回 taskIds，可用 task_get/task_list 查询进度。微博必须提供 cover 或 cover_portrait。")]
+    #[tool(description = "提交多平台视频发布任务。每项包含平台、账号与各自的标题/简介/话题/封面/定时/作品类型声明等。发布前请先调用 platform_list（查看各平台 declaration 选项与 original/repost/ai 预设）和 account_list；不传 content_declaration 时使用平台默认（不声明）。默认立即返回 taskIds，可用 task_get/task_list 查询进度。微博需要封面：不传 cover/cover_portrait 时会自动从视频抓取首帧作为封面。")]
     async fn video_publish(&self, Parameters(args): Parameters<VideoPublishArgs>) -> Result<String, String> {
         let request = PublishRequest {
             video_path: args.video_path,

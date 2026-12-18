@@ -7,6 +7,17 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke, catch)]
     async fn tauri_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = convertFileSrc)]
+    fn tauri_convert_file_src(file_path: &str) -> String;
+}
+
+/// 将本地文件绝对路径转换为 WebView 可加载的 asset 协议 URL（需 Rust 侧先 allow_file）。
+pub fn convert_file_src(path: &str) -> String {
+    if path.trim().is_empty() {
+        return String::new();
+    }
+    tauri_convert_file_src(path)
 }
 
 pub async fn invoke<T: DeserializeOwned>(cmd: &str, args: Value) -> Result<T, String> {
@@ -132,6 +143,28 @@ pub struct Task {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VideoFrame {
+    pub index: usize,
+    pub time: f64,
+    pub portrait_path: String,
+    pub landscape_path: String,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoAnalysis {
+    pub path: String,
+    pub duration: f64,
+    pub fps: f64,
+    pub width: u32,
+    pub height: u32,
+    pub frames: Vec<VideoFrame>,
+    pub poster: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub fake_mode: bool,
     pub headless: bool,
@@ -237,4 +270,12 @@ pub async fn retry_task(id: &str) -> Result<Task, String> {
 
 pub async fn submit_sms_code(id: &str, code: &str) -> Result<Task, String> {
     invoke("task_submit_sms_code", json!({ "id": id, "code": code })).await
+}
+
+pub async fn analyze_video(path: &str) -> Result<VideoAnalysis, String> {
+    invoke("video_analyze", json!({ "path": path })).await
+}
+
+pub async fn allow_asset_file(path: &str) -> Result<(), String> {
+    invoke("allow_asset_file", json!({ "path": path })).await
 }

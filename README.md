@@ -49,12 +49,13 @@ source scripts/env.sh
 ## 当前已实现
 
 - **账号管理**：四平台账号列表；扫码登录（二维码实时展示，支持取消）；登录态检测；删除；Cookie 加密入库、明文不落盘。
-- **发布中心**：选择视频/封面；标题、简介、话题、定时；四平台独立勾选与账号选择；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台卡片内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
+- **发布中心**：选择视频/封面；**视频预览与自动封面**——选好视频后内嵌播放器直接播放本地视频并显示时长/分辨率/帧率，Rust 调用 `worker/video_frames.py`（OpenCV）自动抓取 6 张候选帧并生成 3:4 竖版与 4:3 横版裁剪封面，默认选中首帧作为首图/封面；点击任意候选帧即可更换首图，也可上传本地图片自定义封面（封面预览实时显示）。标题、简介、话题、定时；四平台独立勾选与账号选择；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台卡片内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB，缺失时后端自动抓取视频首帧兜底**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
 - **任务中心**：顺序任务队列；worker 进度/消息实时更新；**抖音短信二次验证弹窗**（任务需要验证码时全局弹出输入框，提交后自动继续当前任务，也支持手动写入 `verify_code.txt` 兜底）；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
 - **设置**：演练模式 / 真实模式切换；无头浏览器开关；历史条数；Worker 自检；本机信息；MCP 配置片段。
 - **MCP（stdio）**：`platform_list`、`account_list`、`account_check`、`video_publish`（支持 `wait`）、`task_list`、`task_get`、`task_cancel`、`publish_history`。
 - **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度，并在结果中回显作品类型与声明）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`，并通过 `worker/declaration_patches.py` 以子类补丁方式补齐声明自动化：抖音直传 `declaration`（不再隐式默认 AI）；快手补作者声明；视频号补视频标注 + 原创声明 + 转载来源/拍摄信息；微博补视频类型与新旧版内容声明；上游 `print`/日志重定向到 stderr 避免污染协议。
 - **账号持久化浏览器档案**：`worker/browser_profiles.py` 在导入上游模块前包装 `patchright.async_api.async_playwright`，把每次 `chromium.launch() + browser.new_context(storage_state=...)` 透明替换为 `launch_persistent_context(user_data_dir=<数据目录>/browser_profiles/<platform>_<accountId>)`；扫码登录与发布共用同一档案，`storage_state` 只用于补齐档案中缺失的 Cookie / localStorage，不覆盖档案中更新的状态，降低发布时被判定为新设备而触发短信验证的概率。删除账号时同步删除档案目录。
+- **视频分析 / 自动封面**：`worker/video_frames.py` 使用项目 `.venv` 内置 OpenCV（不依赖 ffmpeg/ffprobe、不联网），按视频时长均匀抓取候选帧并保存裁剪好的 3:4 / 4:3 JPEG 到 `<数据目录>/derived_covers/v_<hash>/`；前端通过 Tauri asset 协议（`protocol-asset` + 运行时 `allow_file` 授权）播放本地视频与预览封面。
 - **抖音短信验证码交互**：`worker/douyin_sms.py` 接管上游 `_read_verify_code`：优先实时消费 `<数据目录>/verify_code.txt`（由桌面端弹窗通过 Rust 命令写入），否则兼容上游目录文件；等待时上报 `sms_required` 事件，桌面端任意页面都会弹出输入框，提交后任务自动继续，无需重启或重建任务。
 - **真实模式登录页冒烟（未扫码）**：在本机 headless patchright 下，四平台 worker 均已成功打开登录页并产出 `qr` 事件（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）。说明 patchright Chromium、上游登录页导航与二维码提取链路可用；扫码完成登录与发布仍需真实账号验收。
 - **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 55MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
@@ -67,7 +68,8 @@ source scripts/env.sh
 - **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。
 - **草稿/素材库**：后端已有 `drafts` 表与 `draft_list/draft_save/draft_delete` 命令，前端页面尚未做；视频素材按本地路径引用，不做复制。
 - **真实模式下 `.app` 直接双击**：Tauri 应用无终端，worker stderr 日志不会显示；调试真实模式建议用 `scripts/run.sh` 从终端启动。
-- **视频时长/格式探测（ffmpeg/ffprobe）** 未接入；`platform_list` 约束目前只覆盖标题、定时、封面大小等显式规则。
+- **视频分析使用 OpenCV**：`worker/video_frames.py` 基于项目 `.venv` 里的 OpenCV 解码，不再依赖 ffmpeg/ffprobe；若遇到 OpenCV 无法解码的编码/损坏文件，界面会提示自动抓取封面失败，此时仍可手动上传本地封面图（微博等平台不会再强制依赖自动抓取）。`<数据目录>/derived_covers/` 为自动抓取封面的缓存目录，可随时清理。
+- **本地视频预览**：通过 Tauri asset 协议加载选中的本地视频文件（仅在选中时授权该文件路径），不需要本地 HTTP 服务；如遇极端编码 WebView 无法播放但视频仍可上传。
 - **MCP** 只提供 stdio；可选的本机 HTTP 模式未实现；MCP 的 `video_publish` 走与桌面端完全相同的发布链路，但账号登录扫码只能在桌面端完成。
 - **Windows** 打包与 Windows 运行时未做（架构保持跨平台：Rust 核心与 Python worker 不依赖 macOS 专有接口，仅 Keychain/路径/进程清理有平台分支）。
 - **依赖版本**：Tauri/Leptos/rmcp 版本已锁定在 `Cargo.lock`；Python 上游依赖由 `worker/upstream/social-auto-upload` 固定。
@@ -106,7 +108,7 @@ scripts/test.sh
 ```
 
 包含：
-- `cargo test -p video-publisher --lib`：14 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、旧库 `awaiting_input` 列迁移、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除账号并清理持久化档案；短信验证码提交与校验；`spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试）。
+- `cargo test -p video-publisher --lib`：15 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、旧库 `awaiting_input` 列迁移、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除账号并清理持久化档案；短信验证码提交与校验；视频分析抓帧与微博缺失封面自动抓取首帧；`spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试）。
 - 运行 `scripts/worker_smoke.py`：不访问外网地验证 `browser_profiles.py`（持久化档案复用、Cookie/localStorage 种子补齐且不覆盖已更新状态）与 `douyin_sms.py`（等待上报、消费验证码、错误后再次要求输入、兼容上游文件）。
 - 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`（含四平台 `declaration` 选项与原创/转载/AI 预设、视频号原创能力、微博封面必填）、`account_list`、参数错误处理、`task_list`、`publish_history`。
 
@@ -172,6 +174,7 @@ video-publisher/
 │  ├─ declaration_patches.py    # 四平台作品类型/声明自动化的子类补丁
 │  ├─ browser_profiles.py       # 账号持久化 Chromium 档案（patch async_playwright）
 │  ├─ douyin_sms.py             # 抖音短信验证码实时消费与事件上报
+│  ├─ video_frames.py           # 视频抓帧 / 自动生成 3:4 与 4:3 封面（OpenCV）
 │  ├─ protocol.md               # Rust ↔ Python 协议
 │  └─ upstream/UPSTREAM_COMMIT  # 上游固定 commit
 ├─ scripts/
