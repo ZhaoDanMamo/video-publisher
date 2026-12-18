@@ -73,14 +73,21 @@ impl Core {
     }
 
     pub fn delete_account(&self, id: &str) -> AppResult<()> {
-        let cookie_file = {
+        let (cookie_file, profile_dir) = {
             let conn = self.db.lock().unwrap();
             let account = db::get_account(&conn, id)?;
             db::delete_account(&conn, id)?;
-            account.and_then(|a| a.cookie_file)
+            let cookie_file = account.as_ref().and_then(|a| a.cookie_file.clone());
+            let profile_dir = account
+                .as_ref()
+                .map(|a| self.data_dir.join("browser_profiles").join(format!("{}_{}", a.platform, a.id)));
+            (cookie_file, profile_dir)
         };
         if let Some(name) = cookie_file {
             let _ = std::fs::remove_file(self.data_dir.join("cookies").join(name));
+        }
+        if let Some(dir) = profile_dir {
+            let _ = std::fs::remove_dir_all(dir);
         }
         Ok(())
     }
@@ -140,6 +147,7 @@ impl Core {
         self.login_pids.lock().unwrap().insert(login_id.clone(), pid);
         let payload = json!({
             "platform": platform,
+            "accountId": account_id.clone(),
             "accountName": account_name,
             "headless": settings.headless,
         });
@@ -430,6 +438,7 @@ impl Core {
         }
         let payload = json!({
             "platform": account.platform,
+            "accountId": account.id,
             "accountName": account.account_name,
             "headless": settings.headless,
         });
@@ -631,6 +640,10 @@ impl Core {
         {
             let conn = self.db.lock().unwrap();
             let _ = db::update_task(&conn, &task_id, Some("running"), Some(5), Some("正在启动自动化 worker…"), None);
+            let _ = db::set_task_awaiting_input(&conn, &task_id, None);
+        }
+        if task.platform == "douyin" {
+            let _ = std::fs::remove_file(self.data_dir.join("verify_code.txt"));
         }
 
         let payload = task.payload.clone().unwrap_or(Value::Null);
@@ -676,6 +689,27 @@ impl Core {
                         let conn = self.db.lock().unwrap();
                         let _ = db::update_task(&conn, &task_id, None, None, Some(&msg), None);
                     }
+                    "sms_required" => {
+                        let msg = ev
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("平台要求短信验证：请输入手机收到的验证码")
+                            .to_string();
+                        let input = ev.get("input").and_then(|v| v.as_str()).unwrap_or("sms_code").to_string();
+                        let conn = self.db.lock().unwrap();
+                        let _ = db::set_task_awaiting_input(&conn, &task_id, Some(&input));
+                        let _ = db::update_task(&conn, &task_id, Some("running"), None, Some(&msg), None);
+                    }
+                    "sms_submitted" => {
+                        let msg = ev
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("已收到短信验证码，正在提交给平台验证…")
+                            .to_string();
+                        let conn = self.db.lock().unwrap();
+                        let _ = db::set_task_awaiting_input(&conn, &task_id, None);
+                        let _ = db::update_task(&conn, &task_id, None, None, Some(&msg), None);
+                    }
                     "result" => {
                         let ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                         let message = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -696,6 +730,13 @@ impl Core {
             child.wait().await.ok()
         };
         self.running_pids.lock().unwrap().remove(&task_id);
+        {
+            let conn = self.db.lock().unwrap();
+            let _ = db::set_task_awaiting_input(&conn, &task_id, None);
+        }
+        if task.platform == "douyin" {
+            let _ = std::fs::remove_file(self.data_dir.join("verify_code.txt"));
+        }
         self.reseal_cookie(&task.account_id);
         self.cleanup_cookie_file(&task.account_id);
 
@@ -744,6 +785,7 @@ impl Core {
 
     fn fail_task(&self, task_id: &str, progress: Option<i64>, message: &str) {
         let conn = self.db.lock().unwrap();
+        let _ = db::set_task_awaiting_input(&conn, task_id, None);
         let _ = db::update_task(&conn, task_id, Some("failed"), progress, Some(message), None);
     }
 
@@ -769,10 +811,57 @@ impl Core {
         }
         {
             let conn = self.db.lock().unwrap();
+            let _ = db::set_task_awaiting_input(&conn, id, None);
             db::update_task(&conn, id, Some("cancelled"), None, Some("已手动取消"), None)?;
         }
         if let Some(pid) = self.running_pids.lock().unwrap().get(id).copied() {
             terminate_process_group(pid);
+        }
+        self.task_get(id)
+    }
+
+    /// 桌面端收到短信验证码后提交给正在等待的任务（worker 轮询数据目录下的 verify_code.txt）。
+    pub fn task_submit_sms_code(&self, id: &str, code: &str) -> AppResult<Task> {
+        let task = self.task_get(id)?;
+        if task.status != "running" {
+            return Err(AppError::Msg("任务未在运行中，无法提交验证码".into()));
+        }
+        if task.awaiting_input.as_deref() != Some("sms_code") {
+            return Err(AppError::Msg("当前任务没有在等待短信验证码".into()));
+        }
+        let code = code.trim();
+        if code.len() < 4 || code.len() > 8 || !code.chars().all(|c| c.is_ascii_digit()) {
+            return Err(AppError::Msg("请输入短信中的数字验证码（4–8 位）".into()));
+        }
+        let path = self.data_dir.join("verify_code.txt");
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)?;
+            file.write_all(code.as_bytes())?;
+            file.flush()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, code)?;
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::set_task_awaiting_input(&conn, id, None)?;
+            db::update_task(
+                &conn,
+                id,
+                None,
+                None,
+                Some("验证码已提交，正在等待平台验证…"),
+                None,
+            )?;
         }
         self.task_get(id)
     }
@@ -1120,9 +1209,47 @@ mod tests {
         let cancelled = core.task_cancel(&task.id).unwrap();
         assert_eq!(cancelled.status, "success");
 
+        // 删除账号时同步清理持久化浏览器档案
+        let profile_dir = dir.join("browser_profiles").join(format!("douyin_{}", accounts[0].id));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join("marker"), b"1").unwrap();
+
         core.delete_account(&accounts[0].id).unwrap();
         core.delete_account(&wb.id).unwrap();
+        assert!(!profile_dir.exists());
         assert!(core.list_accounts().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 短信验证码提交：写入数据目录 verify_code.txt 并清除等待状态；非法/多余输入被拒绝。
+    #[test]
+    fn task_submit_sms_code_writes_file_and_clears_waiting() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-sms-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        let task = {
+            let conn = core.db.lock().unwrap();
+            let t = db::create_task(&conn, "douyin", "acc_x", "tester", "标题", "{}").unwrap();
+            db::update_task(&conn, &t.id, Some("running"), Some(60), Some("等待验证码"), None).unwrap();
+            db::set_task_awaiting_input(&conn, &t.id, Some("sms_code")).unwrap();
+            t
+        };
+
+        // 非法验证码被拒绝且保持等待状态
+        let err = core.task_submit_sms_code(&task.id, "abc").unwrap_err().to_string();
+        assert!(err.contains("数字验证码"), "unexpected error: {err}");
+        assert_eq!(core.task_get(&task.id).unwrap().awaiting_input.as_deref(), Some("sms_code"));
+
+        let updated = core.task_submit_sms_code(&task.id, " 123456 ").unwrap();
+        assert!(updated.awaiting_input.is_none());
+        assert!(updated.message.contains("验证码已提交"));
+        assert_eq!(std::fs::read_to_string(dir.join("verify_code.txt")).unwrap(), "123456");
+
+        // 已经在验证中（不再等待）时重复提交被拒绝
+        let err = core.task_submit_sms_code(&task.id, "654321").unwrap_err().to_string();
+        assert!(err.contains("没有在等待"), "unexpected error: {err}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

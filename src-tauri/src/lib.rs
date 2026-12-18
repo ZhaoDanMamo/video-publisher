@@ -115,6 +115,11 @@ async fn task_retry(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult
 }
 
 #[tauri::command]
+fn task_submit_sms_code(state: tauri::State<'_, Arc<Core>>, id: String, code: String) -> AppResult<Task> {
+    state.inner().task_submit_sms_code(&id, &code)
+}
+
+#[tauri::command]
 fn settings_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<Settings> {
     state.get_settings()
 }
@@ -199,6 +204,7 @@ pub fn run_app() {
             task_get,
             task_cancel,
             task_retry,
+            task_submit_sms_code,
             settings_get,
             settings_update,
             worker_ping,

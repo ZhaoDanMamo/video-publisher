@@ -125,6 +125,7 @@ pub struct Task {
     pub message: String,
     pub payload: Option<Value>,
     pub result: Option<Value>,
+    pub awaiting_input: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -232,4 +233,8 @@ pub async fn cancel_task(id: &str) -> Result<Task, String> {
 
 pub async fn retry_task(id: &str) -> Result<Task, String> {
     invoke("task_retry", json!({ "id": id })).await
+}
+
+pub async fn submit_sms_code(id: &str, code: &str) -> Result<Task, String> {
+    invoke("task_submit_sms_code", json!({ "id": id, "code": code })).await
 }

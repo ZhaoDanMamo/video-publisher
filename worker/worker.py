@@ -12,7 +12,6 @@ import asyncio
 import base64
 import json
 import os
-import shutil
 import sys
 import time
 import traceback
@@ -239,12 +238,29 @@ def _upstream_setup(platform: str):
     raise ValueError(f"Unsupported platform: {platform}")
 
 
+def _apply_browser_profile(
+    platform: str,
+    account_name: str,
+    account_id: str | None,
+    seed_state: Path | None = None,
+) -> None:
+    """给当前账号启用持久化 Chromium 档案（必须在导入任何上游 uploader 之前调用）。"""
+    from browser_profiles import apply_persistent_profile, profile_dir_for
+
+    profile_dir = profile_dir_for(DATA_DIR, platform, account_name, account_id)
+    apply_persistent_profile(profile_dir, seed_state=seed_state)
+    print(f"[browser-profile] {platform} -> {profile_dir}", file=sys.stderr)
+
+
 async def _real_login(req: dict[str, Any]) -> None:
     platform = req["platform"]
     account_name = req["accountName"]
     headless = bool(req.get("headless", True))
     label = PLATFORM_LABELS.get(platform, platform)
     cookie_file = account_cookie_file(platform, account_name)
+    ensure_upstream_on_path()
+    # 扫码登录也使用该账号的持久化档案：登录完成后浏览器指纹与 Cookie 一并沉淀到档案里
+    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=None)
     setup = _upstream_setup(platform)
 
     def on_qr(payload: Any) -> None:
@@ -299,6 +315,8 @@ async def _real_check(req: dict[str, Any]) -> None:
     if not cookie_file.is_file():
         emit_result(False, "Cookie 不存在，请先扫码登录", {"valid": False})
         return
+    ensure_upstream_on_path()
+    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
     setup = _upstream_setup(platform)
     emit_status("正在校验登录态…")
     valid = await setup(str(cookie_file), handle=False)
@@ -355,6 +373,8 @@ async def _real_publish(req: dict[str, Any]) -> None:
         return
 
     ensure_upstream_on_path()
+    # 发布使用账号持久化浏览器档案（Cookie 文件作为缺失登录态的种子）。
+    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
     title = str(req.get("title") or "")
     description = str(req.get("desc") or "")
     tags = [str(t) for t in (req.get("tags") or []) if str(t).strip()]
@@ -382,12 +402,20 @@ async def _real_publish(req: dict[str, Any]) -> None:
 
     emit_progress(10, "启动浏览器")
     if platform == "douyin":
+        from douyin_sms import install_douyin_sms_hook
         from sau_commands.douyin import DouyinVideoUploadRequest, upload_video
         from uploader.douyin_uploader.main import (
             DOUYIN_PUBLISH_STRATEGY_IMMEDIATE,
             DOUYIN_PUBLISH_STRATEGY_SCHEDULED,
         )
 
+        # 清理上次残留的验证码，避免误用；运行期间由桌面端弹窗写入 DATA_DIR/verify_code.txt。
+        for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        install_douyin_sms_hook(DATA_DIR, emit)
         _patch_account_resolver("douyin")
         strategy = DOUYIN_PUBLISH_STRATEGY_SCHEDULED if schedule else DOUYIN_PUBLISH_STRATEGY_IMMEDIATE
         request = DouyinVideoUploadRequest(
@@ -408,7 +436,14 @@ async def _real_publish(req: dict[str, Any]) -> None:
             collection_name=req.get("collection") or None,
         )
         emit_progress(40, f"正在上传视频到{label}")
-        await upload_video(request)
+        try:
+            await upload_video(request)
+        finally:
+            for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
     elif platform == "kuaishou":
         from declaration_patches import PatchedKSVideo
         from uploader.ks_uploader.main import (
@@ -567,22 +602,7 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
     elif method == "check":
         await _real_check(req)
     elif method == "publish":
-        # 抖音短信二次验证：上游从 BASE_DIR/verify_code.txt 读取验证码；
-        # 应用数据目录中的 verify_code.txt 在发布期间桥接过去，结束后清理。
-        verify_src = DATA_DIR / "verify_code.txt"
-        verify_dst = UPSTREAM_DIR / "verify_code.txt"
-        copied = False
-        if verify_src.is_file():
-            shutil.copyfile(verify_src, verify_dst)
-            copied = True
-        try:
-            await _real_publish(req)
-        finally:
-            if copied:
-                try:
-                    verify_dst.unlink()
-                except OSError:
-                    pass
+        await _real_publish(req)
     else:
         emit_result(False, f"未知操作：{method}")
 

@@ -38,7 +38,7 @@
 | `shootDate` / `shootRegion` | 视频号 | 拍摄日期 `YYYY-MM-DD` / 拍摄地点数组 `[国家, 省, 市]`（仅视频标注=内容为自行拍摄时） |
 | `extraStatement` | 微博 | 可选补充声明 |
 
-`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。
+`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式下登录/检测/发布请求会携带 `accountId`，worker 据此使用 `<数据目录>/browser_profiles/<platform>_<accountId>` 作为该账号的持久化 Chromium 档案目录（Cookie 文件作为种子补齐缺失登录态）。
 
 ## 事件（stdout 每行一个 JSON）
 
@@ -47,7 +47,15 @@
 | `status` | `message` | 阶段提示 |
 | `qr` | `pngBase64`, `message?` | 登录二维码（纯 base64，不含 data URL 前缀） |
 | `progress` | `progress` (0-100), `message?` | 发布进度 |
+| `sms_required` | `input` (固定 `sms_code`), `message` | 平台要求短信验证码；Rust 将该任务标记为 `awaitingInput = "sms_code"`，桌面端弹出输入框 |
+| `sms_submitted` | `message` | worker 已读取并提交用户输入的验证码，Rust 清除等待状态 |
 | `result` | `ok` (bool), `message`, `data?` | 最终结果，必须最后输出且只输出一次 |
+
+### 抖音短信验证码输入
+
+- 任务等待验证时，Rust 把 `task.awaitingInput` 设为 `sms_code`；桌面端弹窗通过 `task_submit_sms_code` 命令校验后把 4–8 位数字验证码写入 `<VIDEO_PUBLISHER_DATA_DIR>/verify_code.txt`（0600），并清除等待状态。
+- `worker/douyin_sms.py` 包装上游 `_read_verify_code`：在抖音发布循环中实时读取并删除上述文件；若没有，则兼容读取 `worker/upstream/social-auto-upload/verify_code.txt`；仍没有验证码时输出 `sms_required`（同一轮等待只发一次），读到验证码后输出 `sms_submitted`。如果平台判定验证码错误/过期，下一轮会再次输出 `sms_required` 供重新输入。
+- 发布结束（成功/失败）时 worker 与 Rust 都会清理残留的 `verify_code.txt`。
 
 ## 平台键
 

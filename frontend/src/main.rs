@@ -421,8 +421,132 @@ fn App() -> impl IntoView {
                     }}
                 </section>
             </main>
+            <SmsVerifyOverlay />
             <ToastHost />
         </div>
+    }
+}
+
+/// 当发布任务需要短信验证码（task.awaiting_input == "sms_code"）时，全局弹出输入框。
+#[component]
+fn SmsVerifyOverlay() -> impl IntoView {
+    let ctx = expect_context::<AppCtx>();
+    let code = RwSignal::new(String::new());
+    let err = RwSignal::new(String::new());
+    let submitting = RwSignal::new(false);
+    let last_task = RwSignal::new(String::new());
+
+    let pending = Memo::new(move |_| {
+        ctx.tasks
+            .get()
+            .into_iter()
+            .find(|t| t.status == "running" && t.awaiting_input.as_deref() == Some("sms_code"))
+    });
+
+    Effect::new(move |_| {
+        let current_id = pending.get().map(|t| t.id).unwrap_or_default();
+        if current_id != last_task.get_untracked() {
+            last_task.set(current_id);
+            code.set(String::new());
+            err.set(String::new());
+            submitting.set(false);
+        }
+    });
+
+    view! {
+        {move || {
+            pending.get().map(|task| {
+                let id_submit = task.id.clone();
+                let on_submit = move |_| {
+                    if submitting.get_untracked() {
+                        return;
+                    }
+                    let value = code.get_untracked().trim().to_string();
+                    if value.is_empty() {
+                        err.set("请输入短信验证码".into());
+                        return;
+                    }
+                    submitting.set(true);
+                    err.set(String::new());
+                    let task_id = id_submit.clone();
+                    spawn_local(async move {
+                        match submit_sms_code(&task_id, &value).await {
+                            Ok(_) => {
+                                submitting.set(false);
+                                code.set(String::new());
+                                show_toast(&ctx, "success", "验证码已提交，等待平台验证");
+                                refresh_tasks(ctx);
+                            }
+                            Err(e) => {
+                                submitting.set(false);
+                                err.set(e);
+                            }
+                        }
+                    });
+                };
+                let id_cancel = task.id.clone();
+                let on_cancel = move |_| {
+                    let task_id = id_cancel.clone();
+                    spawn_local(async move {
+                        match cancel_task(&task_id).await {
+                            Ok(_) => {
+                                show_toast(&ctx, "info", "已取消任务");
+                                refresh_tasks(ctx);
+                            }
+                            Err(e) => err.set(e),
+                        }
+                    });
+                };
+                view! {
+                    <div class="modal-mask sms-mask">
+                        <div class="modal sms-modal">
+                            <div class="sms-head">
+                                <div class="sms-icon">"📱"</div>
+                                <div>
+                                    <div class="modal-title">"需要短信验证"</div>
+                                    <div class="modal-sub">
+                                        {format!("{} · {} · {}", platform_label(&task.platform), task.account_name, task.title)}
+                                    </div>
+                                </div>
+                            </div>
+                            <p class="sms-desc">
+                                "平台检测到本次发布需要二次验证，验证码已发送到该账号绑定的手机。输入验证码后任务会自动继续发布，无需重新创建任务。"
+                            </p>
+                            <input
+                                class="input sms-input"
+                                type="text"
+                                inputmode="numeric"
+                                autocomplete="one-time-code"
+                                maxlength="8"
+                                placeholder="请输入短信验证码"
+                                prop:value=move || code.get()
+                                on:input=move |ev| {
+                                    let v: String = event_target_value(&ev)
+                                        .chars()
+                                        .filter(|c| c.is_ascii_digit())
+                                        .take(8)
+                                        .collect();
+                                    code.set(v);
+                                }
+                            />
+                            {move || {
+                                let msg = err.get();
+                                (!msg.is_empty()).then(|| view! { <div class="sms-error">{msg}</div> })
+                            }}
+                            <div class="sms-actions">
+                                <button class="btn btn-ghost" on:click=on_cancel>"取消任务"</button>
+                                <button class="btn btn-primary" disabled=move || submitting.get() on:click=on_submit>
+                                    {move || if submitting.get() { "提交中…" } else { "提交验证" }}
+                                </button>
+                            </div>
+                            <div class="sms-hint">
+                                "验证码通常几分钟内有效；若验证码错误或过期，弹窗会再次出现，可重新输入。"
+                            </div>
+                        </div>
+                    </div>
+                }
+            })
+        }}
     }
 }
 
@@ -1573,6 +1697,9 @@ fn TaskRow(task: Task) -> impl IntoView {
                     <span class="task-platform">{platform_label(&task.platform)}</span>
                     <span class="task-title">{task.title.clone()}</span>
                     <span class=status_class>{status_text}</span>
+                    {task.awaiting_input.as_deref().map(|_| view! {
+                        <span class="badge badge-warn">"等待验证码"</span>
+                    })}
                 </div>
                 <div class="task-meta">
                     <span>{format!("账号：{}", task.account_name)}</span>

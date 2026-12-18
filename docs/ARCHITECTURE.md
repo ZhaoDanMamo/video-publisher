@@ -47,6 +47,8 @@
    - 自动化：`worker/worker.py` 将归一化后的字段写入 worker 请求；抖音直接传上游 `declaration`（若为空上游会默认选择“内容由AI生成”，因此始终显式传入）；快手/视频号/微博由 `worker/declaration_patches.py` 的 `Patched*` 子类在既有 `main()` 流程中接管声明步骤（不修改上游文件），用户显式选择的非空选项设置失败时抛错终止（fail-closed）；演练模式在任务结果 `declaration` 中回显收到的声明字段。
 7. **进程清理**：所有 worker 子进程 `setsid()` 进入新会话/进程组；取消或退出时 `kill(-pid, SIGTERM/SIGKILL)` 回收 Python 与 Chromium 子进程。
 8. **演练模式**：`settings.fake_mode`（初始值可由 `VIDEO_PUBLISHER_FAKE=1` 提供）传给 worker `--fake`，完整跑通登录二维码事件、Cookie 加密、校验、队列、进度、历史，并回显作品类型/声明字段，不访问真实平台。
+9. **账号持久化浏览器档案**：`worker/browser_profiles.py` 在每个真实操作（login/check/publish）导入上游模块前，包装 `patchright.async_api.async_playwright`：上游 `chromium.launch()` 返回的 Browser 代理在 `new_context()` 时改为 `launch_persistent_context(<data_dir>/browser_profiles/<platform>_<accountId>, ...)`，并关闭启动自带的空白页；上游传入的 `storage_state` 作为种子只补齐档案中缺失的 Cookie（`context.add_cookies`）与 localStorage（`add_init_script` 仅写入缺失键），不覆盖持久化档案中较新的状态。登录与发布共用同一档案以保持设备指纹连续；worker 请求携带 `accountId`，Rust 删除账号时同步删除该档案目录；`context.storage_state(path=...)` 仍将刷新后的 Cookie 写回文件供 Rust 重新加密。
+10. **抖音短信二次验证**：`publish` 任务运行中若平台要求短信验证，`worker/douyin_sms.py` 包装上游 `_read_verify_code`：优先实时消费 `<data_dir>/verify_code.txt`（由 Rust `task_submit_sms_code` 校验 4–8 位数字后以 0600 写入），同时兼容上游目录 `verify_code.txt`；没有验证码时输出一次 `sms_required` 事件，读到后输出 `sms_submitted`。Core 在 `tasks` 表新增 `awaiting_input` 列（旧库自动 `ALTER TABLE` 迁移），`sms_required` 置为 `sms_code`、提交/结束/取消/重试时清除；前端在任意页面检测到等待任务即弹出全局验证码输入框，提交后任务继续，无需重建。旧版数据库迁移与状态流转有单测覆盖。
 
 ## 平台映射
 
@@ -62,13 +64,14 @@
 ## 数据表
 
 - `accounts(id, platform, account_name, nickname, status, cookie_file, cookie_blob, last_checked_at, created_at, updated_at)`，`UNIQUE(platform, account_name)`。
-- `tasks(id, platform, account_id, account_name, title, status, progress, message, payload_json, result_json, created_at, updated_at)`。
+- `tasks(id, platform, account_id, account_name, title, status, progress, message, payload_json, result_json, awaiting_input, created_at, updated_at)`；`awaiting_input` 为 `sms_code` 时表示任务正在等待用户输入短信验证码（旧库启动时自动补列）。
 - `settings(key, value)`：`fake_mode`、`headless`、`max_history`。
 - `drafts(id, name, payload_json, created_at, updated_at)`（后端就绪，前端待接）。
+- 文件系统：`cookies/`（运行期临时明文 Cookie，0600）、`qrcodes/`、`browser_profiles/<platform>_<accountId>/`（账号持久化 Chromium 档案，删除账号时清理）、`verify_code.txt`（运行短信验证时的临时验证码文件，0600，任务结束清理）。
 
 ## 后续演进
 
-- **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、草稿等字段已透传上游请求结构但未逐项实测；四平台作品类型/声明自动化已按 QianFan-Sync/上游选择器实现，需逐一确认页面 DOM、选项文案与弹窗流程是否与当前线上版本一致）。
+- **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、草稿等字段已透传上游请求结构但未逐项实测；四平台作品类型/声明自动化已按 QianFan-Sync/上游选择器实现，需逐一确认页面 DOM、选项文案与弹窗流程是否与当前线上版本一致）；同时验证账号持久化浏览器档案对抖音短信二次验证的降低效果，以及应用内短信验证码弹窗在真实发布中的端到端流程。
 - **自包含 .app**：把 Python venv、Chromium、worker 源码复制进 `VideoPublisher.app/Contents/Resources/`，`WorkerConfig::discover` 已预留 `../Resources/worker` 探测分支；随后脱离项目目录也能运行（数据目录回退到 Application Support）。
 - **Windows 迁移**：Rust 代码仅 `worker.rs` 进程组、`crypto.rs` Keychain 有 `cfg(unix)` 分支；替换为 Job Object / Windows Credential Manager + DPAPI，Windows 运行时组装（python embeddable、chromium win64）与 WebView2 检查即可。
 - **Agent 能力**：MCP 现为 stdio 8 工具；如需桌面端常驻 + MCP 子进程共享登录态，可增加 Unix Socket 控制通道与本机 HTTP（仅 127.0.0.1 + Token）。

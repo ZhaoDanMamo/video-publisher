@@ -437,6 +437,8 @@ pub struct Task {
     pub message: String,
     pub payload: Option<Value>,
     pub result: Option<Value>,
+    /// 正在等待用户补充的输入类型（目前为 "sms_code" 表示等待短信验证码）；无则 None。
+    pub awaiting_input: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

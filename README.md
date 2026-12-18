@@ -50,17 +50,20 @@ source scripts/env.sh
 
 - **账号管理**：四平台账号列表；扫码登录（二维码实时展示，支持取消）；登录态检测；删除；Cookie 加密入库、明文不落盘。
 - **发布中心**：选择视频/封面；标题、简介、话题、定时；四平台独立勾选与账号选择；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台卡片内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
-- **任务中心**：顺序任务队列；worker 进度/消息实时更新；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
+- **任务中心**：顺序任务队列；worker 进度/消息实时更新；**抖音短信二次验证弹窗**（任务需要验证码时全局弹出输入框，提交后自动继续当前任务，也支持手动写入 `verify_code.txt` 兜底）；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
 - **设置**：演练模式 / 真实模式切换；无头浏览器开关；历史条数；Worker 自检；本机信息；MCP 配置片段。
 - **MCP（stdio）**：`platform_list`、`account_list`、`account_check`、`video_publish`（支持 `wait`）、`task_list`、`task_get`、`task_cancel`、`publish_history`。
 - **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度，并在结果中回显作品类型与声明）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`，并通过 `worker/declaration_patches.py` 以子类补丁方式补齐声明自动化：抖音直传 `declaration`（不再隐式默认 AI）；快手补作者声明；视频号补视频标注 + 原创声明 + 转载来源/拍摄信息；微博补视频类型与新旧版内容声明；上游 `print`/日志重定向到 stderr 避免污染协议。
+- **账号持久化浏览器档案**：`worker/browser_profiles.py` 在导入上游模块前包装 `patchright.async_api.async_playwright`，把每次 `chromium.launch() + browser.new_context(storage_state=...)` 透明替换为 `launch_persistent_context(user_data_dir=<数据目录>/browser_profiles/<platform>_<accountId>)`；扫码登录与发布共用同一档案，`storage_state` 只用于补齐档案中缺失的 Cookie / localStorage，不覆盖档案中更新的状态，降低发布时被判定为新设备而触发短信验证的概率。删除账号时同步删除档案目录。
+- **抖音短信验证码交互**：`worker/douyin_sms.py` 接管上游 `_read_verify_code`：优先实时消费 `<数据目录>/verify_code.txt`（由桌面端弹窗通过 Rust 命令写入），否则兼容上游目录文件；等待时上报 `sms_required` 事件，桌面端任意页面都会弹出输入框，提交后任务自动继续，无需重启或重建任务。
 - **真实模式登录页冒烟（未扫码）**：在本机 headless patchright 下，四平台 worker 均已成功打开登录页并产出 `qr` 事件（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）。说明 patchright Chromium、上游登录页导航与二维码提取链路可用；扫码完成登录与发布仍需真实账号验收。
 - **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 55MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
 
 ## 尚未完成 / 已知限制
 
 - **未实发**：没有测试账号，真实平台的登录完成、校验、发布、定时、抖音短信验证等尚未验证；真实模式 worker 已写好适配，登录页二维码已在四平台验证，发布链路需实发调校。其中**四平台作品类型/声明自动化**（抖音自主声明不默认 AI、快手作者声明、视频号原创声明 + 视频标注及转载/自行拍摄弹窗、微博视频类型与新旧版内容声明）按上游与 QianFan-Sync 选择器实现，但尚未在真实账号上逐项确认页面 DOM/选项文案，首次实发时需重点核对。验收清单见 `docs/ACCEPTANCE.md`。
-- **上游路径适配注意**：`social-auto-upload` 的 `conf.BASE_DIR` 必须是上游仓库根（用于加载 `utils/stealth.min.js` 等静态资源），因此 `worker/worker.py` 会把 `sau_commands.<platform>.resolve_account_file` 重写到应用数据目录的 Cookie 文件；抖音短信验证码则通过发布期间桥接 `verify_code.txt` 到上游根目录实现（桌面端输入验证码的 UI 尚未实现）。
+- **上游路径适配注意**：`social-auto-upload` 的 `conf.BASE_DIR` 必须是上游仓库根（用于加载 `utils/stealth.min.js` 等静态资源），因此 `worker/worker.py` 会把 `sau_commands.<platform>.resolve_account_file` 重写到应用数据目录的 Cookie 文件；抖音短信验证码优先通过桌面端弹窗写入数据目录 `verify_code.txt` 由 `douyin_sms.py` 实时消费（仍兼容手动写入上游根目录 `verify_code.txt`）。
+- **持久化浏览器档案注意**：数据目录下 `browser_profiles/<platform>_<accountId>/` 是该账号的 Chromium 用户目录（包含设备指纹相关的本地状态与 Cookie），属于可清理的缓存；删除账号时会自动清理。若某些账号长期异常或需要彻底切换设备环境，可退出应用后删除对应目录重新扫码登录。无头模式仍可通过设置里的「无头浏览器」开关关闭以减少风控触发。
 - **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。
 - **草稿/素材库**：后端已有 `drafts` 表与 `draft_list/draft_save/draft_delete` 命令，前端页面尚未做；视频素材按本地路径引用，不做复制。
 - **真实模式下 `.app` 直接双击**：Tauri 应用无终端，worker stderr 日志不会显示；调试真实模式建议用 `scripts/run.sh` 从终端启动。
@@ -103,7 +106,8 @@ scripts/test.sh
 ```
 
 包含：
-- `cargo test -p video-publisher --lib`：12 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除；以及 `spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试）。
+- `cargo test -p video-publisher --lib`：14 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、旧库 `awaiting_input` 列迁移、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除账号并清理持久化档案；短信验证码提交与校验；`spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试）。
+- 运行 `scripts/worker_smoke.py`：不访问外网地验证 `browser_profiles.py`（持久化档案复用、Cookie/localStorage 种子补齐且不覆盖已更新状态）与 `douyin_sms.py`（等待上报、消费验证码、错误后再次要求输入、兼容上游文件）。
 - 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`（含四平台 `declaration` 选项与原创/转载/AI 预设、视频号原创能力、微博封面必填）、`account_list`、参数错误处理、`task_list`、`publish_history`。
 
 单独运行 worker 演练冒烟：
@@ -118,7 +122,8 @@ printf '{"platform":"douyin","accountName":"demo"}' | python worker/worker.py lo
 
 在「设置」中关闭演练模式后：
 - 账号管理 → 扫码添加账号：worker 调用 `social-auto-upload` 主线对应平台的 `*_setup(handle=True, return_detail=True, qrcode_callback=...)`，把二维码转成 data URL 推送到前端；扫码后 Cookie 由 Rust 读取并加密入库。
-- 校验/发布：Rust 临时解密 Cookie 到 0600 文件，运行 worker 调用上游 `check`/`upload_video`，结束后重新加密并删除明文。
+- 校验/发布：Rust 临时解密 Cookie 到 0600 文件，运行 worker 调用上游 `check`/`upload_video`，结束后重新加密并删除明文。登录/检测/发布共享账号持久化浏览器档案（`<数据目录>/browser_profiles/<platform>_<accountId>`）；若发布仍触发抖音短信验证，桌面端会弹出验证码输入框，提交后任务自动继续。
+- MCP 触发需要短信验证的任务时，`task_get` 的 `awaitingInput` 会显示 `sms_code`；可打开桌面端弹窗输入，或手动写入 `<数据目录>/verify_code.txt` 兜底。
 - 目前还没有真实账号验证，真实模式属于“已接线、待实发”。
 
 ## MCP 接入
@@ -165,12 +170,15 @@ video-publisher/
 ├─ worker/
 │  ├─ worker.py                 # JSON Lines 自动化 worker（fake + 真实适配）
 │  ├─ declaration_patches.py    # 四平台作品类型/声明自动化的子类补丁
+│  ├─ browser_profiles.py       # 账号持久化 Chromium 档案（patch async_playwright）
+│  ├─ douyin_sms.py             # 抖音短信验证码实时消费与事件上报
 │  ├─ protocol.md               # Rust ↔ Python 协议
 │  └─ upstream/UPSTREAM_COMMIT  # 上游固定 commit
 ├─ scripts/
 │  ├─ env.sh                    # source 后启用项目隔离环境
 │  ├─ setup.sh                  # 一键准备隔离工具链与依赖
 │  ├─ build.sh / run.sh / test.sh
+│  ├─ worker_smoke.py           # 持久化档案 + 短信验证钩子冒烟
 │  └─ mcp_smoke.py
 ├─ docs/ARCHITECTURE.md / ACCEPTANCE.md
 ├─ NOTICE                       # 第三方许可说明

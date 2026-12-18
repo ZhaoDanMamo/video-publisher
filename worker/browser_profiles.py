@@ -1,0 +1,248 @@
+"""为四平台提供按账号隔离的持久化浏览器环境。
+
+背景：上游 social-auto-upload 每次 `chromium.launch()` + `browser.new_context(storage_state=...)`
+都会创建全新的临时浏览器上下文；对平台风控而言，即使 Cookie 相同，设备指纹、localStorage、
+IndexedDB 等每次也都是“新设备”，发布视频时更容易触发短信二次验证。
+
+本模块通过包装 `patchright.async_api.async_playwright`，在不修改上游源码的前提下把
+`browser = await playwright.chromium.launch(...)` + `context = await browser.new_context(...)`
+透明替换为 `launch_persistent_context(user_data_dir=<账号档案目录>)`：
+- 每个账号固定使用 `<DATA_DIR>/browser_profiles/<platform>_<accountId>`；
+- 上游传入的 `storage_state` 仍作为种子导入，但只补档案里缺失的 Cookie / localStorage，
+  不覆盖持久化档案中更新的登录态（兼容会话级 Cookie 关闭浏览器后丢失的情况）；
+- 上游原有 `browser.new_context(**kwargs)` 继续可用，返回持久化的 BrowserContext；
+- 上游 `context.storage_state(path=...)` 继续把刷新后的 Cookie 写回文件供 Rust 重新加密。
+
+如果平台后续页面结构仍要求全新的浏览器环境，可删除对应账号档案目录（或删除账号）回到初始状态。
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+_ORIGINAL_ASYNC_PLAYWRIGHT: Any = None
+_PROFILE_DIR: Path | None = None
+_SEED_FILE: Path | None = None
+_WRAPPED = False
+
+
+def _log(message: str) -> None:
+    print(f"[browser-profile] {message}", file=sys.stderr)
+
+
+def apply_persistent_profile(profile_dir: Path | str, seed_state: Path | str | None = None) -> None:
+    """启用持久化浏览器档案（每个 worker 进程只配置一次）。
+
+    profile_dir: 该账号专属的 Chromium user-data-dir。
+    seed_state:  可选的 storage_state JSON（应用数据目录中解密出来的 Cookie 文件），
+                 在档案里缺失对应 Cookie / localStorage 时用于补齐登录态。
+    """
+    global _PROFILE_DIR, _SEED_FILE, _ORIGINAL_ASYNC_PLAYWRIGHT, _WRAPPED
+    _PROFILE_DIR = Path(profile_dir).resolve()
+    _PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    _SEED_FILE = Path(seed_state) if seed_state else None
+
+    import patchright.async_api as api  # type: ignore
+
+    if not _WRAPPED:
+        _ORIGINAL_ASYNC_PLAYWRIGHT = api.async_playwright
+        api.async_playwright = _patched_async_playwright
+        _WRAPPED = True
+
+
+def _patched_async_playwright(*args: Any, **kwargs: Any):
+    if _ORIGINAL_ASYNC_PLAYWRIGHT is None:
+        raise RuntimeError("browser_profiles: persistent profile patch not initialized")
+    return _AsyncPlaywrightCM(_ORIGINAL_ASYNC_PLAYWRIGHT(*args, **kwargs))
+
+
+class _AsyncPlaywrightCM:
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    async def __aenter__(self) -> "_PlaywrightProxy":
+        playwright = await self._inner.__aenter__()
+        return _PlaywrightProxy(playwright, _PROFILE_DIR, _SEED_FILE)
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return await self._inner.__aexit__(exc_type, exc, tb)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _PlaywrightProxy:
+    def __init__(self, inner: Any, profile_dir: Path | None, seed_file: Path | None):
+        self._inner = inner
+        self._profile_dir = profile_dir
+        self._seed_file = seed_file
+
+    @property
+    def chromium(self) -> "_BrowserTypeProxy":
+        return _BrowserTypeProxy(self._inner.chromium, self._profile_dir, self._seed_file)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _BrowserTypeProxy:
+    def __init__(self, inner: Any, profile_dir: Path | None, seed_file: Path | None):
+        self._inner = inner
+        self._profile_dir = profile_dir
+        self._seed_file = seed_file
+
+    async def launch(self, **kwargs: Any) -> "_PersistentBrowserProxy":
+        return _PersistentBrowserProxy(self._inner, self._profile_dir, self._seed_file, kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        # connect_over_cdp / launch_persistent_context 等保持原样透传
+        return getattr(self._inner, name)
+
+
+class _PersistentBrowserProxy:
+    """模拟 Playwright `Browser`，实际由 `launch_persistent_context` 提供持久化上下文。"""
+
+    def __init__(
+        self,
+        browser_type: Any,
+        profile_dir: Path | None,
+        seed_file: Path | None,
+        launch_kwargs: dict[str, Any],
+    ):
+        self._browser_type = browser_type
+        self._profile_dir = profile_dir
+        self._seed_file = seed_file
+        self._launch_kwargs = dict(launch_kwargs or {})
+        self._context: Any | None = None
+        self._closed = False
+        self.contexts: list[Any] = []
+
+    async def new_context(self, **kwargs: Any) -> Any:
+        if self._context is not None:
+            return self._context
+        if self._profile_dir is None:
+            raise RuntimeError("browser_profiles: profile_dir 未配置")
+        self._profile_dir.mkdir(parents=True, exist_ok=True)
+
+        # 上游传入的 storage_state 用作“种子”；持久化档案已有的 Cookie 优先。
+        seed_kwarg = kwargs.pop("storage_state", None)
+        seed_path: Path | None = None
+        if isinstance(seed_kwarg, (str, Path)) and str(seed_kwarg):
+            seed_path = Path(seed_kwarg)
+        elif self._seed_file is not None:
+            seed_path = self._seed_file
+
+        opts = dict(self._launch_kwargs)
+        opts.update(kwargs)
+        # launch_persistent_context 不接受 storage_state（当前 patchright 版本），改为启动后补齐。
+        opts.pop("storage_state", None)
+
+        context = await self._browser_type.launch_persistent_context(str(self._profile_dir), **opts)
+        self._context = context
+        self.contexts = [context]
+
+        try:
+            await _seed_context(context, seed_path)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"导入初始登录态失败（继续使用持久化档案）：{exc}")
+
+        # 持久化上下文启动时会自带一个空白页；关闭它以对齐 upstream 对 browser.new_context() 的预期。
+        for page in list(getattr(context, "pages", []) or []):
+            try:
+                await page.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return context
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        ctx = self._context
+        self._context = None
+        self.contexts = []
+        if ctx is not None:
+            try:
+                await ctx.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def is_connected(self) -> bool:
+        return (not self._closed) and self._context is not None
+
+    def __getattr__(self, name: str) -> Any:
+        ctx = self._context
+        if ctx is not None:
+            return getattr(ctx, name)
+        raise AttributeError(name)
+
+
+async def _seed_context(context: Any, seed_path: Path | None) -> None:
+    if seed_path is None or not seed_path.is_file():
+        return
+    try:
+        data = json.loads(seed_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        _log(f"读取登录态种子失败（{seed_path}）：{exc}")
+        return
+    if not isinstance(data, dict):
+        return
+
+    cookies = [c for c in (data.get("cookies") or []) if isinstance(c, dict) and c.get("name")]
+    if cookies:
+        existing_keys: set[tuple[Any, Any, Any]] = set()
+        try:
+            for c in await context.cookies():
+                existing_keys.add((c.get("name"), c.get("domain"), c.get("path", "/")))
+        except Exception:  # noqa: BLE001
+            existing_keys = set()
+        missing = [
+            c
+            for c in cookies
+            if (c.get("name"), c.get("domain"), c.get("path", "/")) not in existing_keys
+        ]
+        if missing:
+            try:
+                await context.add_cookies(missing)
+            except Exception:  # noqa: BLE001
+                for c in missing:
+                    try:
+                        await context.add_cookies([c])
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"导入 Cookie 失败「{c.get('name')}」：{exc}")
+
+    for origin in data.get("origins") or []:
+        if not isinstance(origin, dict):
+            continue
+        origin_url = origin.get("origin")
+        raw_items = origin.get("localStorage") or origin.get("local_storage") or []
+        kv: dict[str, str] = {}
+        for item in raw_items:
+            if isinstance(item, dict) and item.get("name"):
+                kv[str(item["name"])] = str(item.get("value", ""))
+        if not origin_url or not kv:
+            continue
+        script = (
+            "(() => { try { if (location.origin === %s) { const d = %s;"
+            " for (const k in d) { if (localStorage.getItem(k) === null) localStorage.setItem(k, d[k]); } }"
+            " } catch (e) {} })();"
+        ) % (json.dumps(origin_url), json.dumps(kv))
+        try:
+            await context.add_init_script(script=script)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"导入 localStorage 种子失败：{exc}")
+
+
+def profile_dir_for(data_dir: Path | str, platform: str, account_name: str, account_id: str | None = None) -> Path:
+    """计算账号专属档案目录；优先用 accountId（与 Rust 删除账号时的清理规则一致）。"""
+    if account_id:
+        key = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in str(account_id))
+    else:
+        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in str(account_name))
+        key = f"name_{safe_name}"
+    return Path(data_dir).resolve() / "browser_profiles" / f"{platform}_{key}"
+
+
+__all__ = ["apply_persistent_profile", "profile_dir_for"]

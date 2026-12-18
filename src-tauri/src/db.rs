@@ -49,6 +49,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             message TEXT NOT NULL DEFAULT '',
             payload_json TEXT NOT NULL,
             result_json TEXT,
+            awaiting_input TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -68,6 +69,21 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
         );
         "#,
     )?;
+    // 轻量迁移：兼容此前创建的本地数据库（tasks 表没有 awaiting_input 列）。
+    let mut has_awaiting_input = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in rows {
+            if col? == "awaiting_input" {
+                has_awaiting_input = true;
+                break;
+            }
+        }
+    }
+    if !has_awaiting_input {
+        conn.execute("ALTER TABLE tasks ADD COLUMN awaiting_input TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -184,11 +200,12 @@ pub fn delete_account(conn: &Connection, id: &str) -> AppResult<()> {
 // ---------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------
-const TASK_COLS: &str = "id, platform, account_id, account_name, title, status, progress, message, created_at, updated_at, payload_json, result_json";
+const TASK_COLS: &str = "id, platform, account_id, account_name, title, status, progress, message, created_at, updated_at, payload_json, result_json, awaiting_input";
 
 fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let payload_json: String = row.get(10)?;
     let result_json: Option<String> = row.get(11)?;
+    let awaiting_input: Option<String> = row.get(12)?;
     Ok(Task {
         id: row.get(0)?,
         platform: row.get(1)?,
@@ -202,6 +219,7 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         updated_at: row.get(9)?,
         payload: serde_json::from_str(&payload_json).ok(),
         result: result_json.and_then(|s| serde_json::from_str(&s).ok()),
+        awaiting_input,
     })
 }
 
@@ -230,6 +248,7 @@ pub fn create_task(
         message: "排队中".into(),
         payload: serde_json::from_str(payload_json).ok(),
         result: None,
+        awaiting_input: None,
         created_at: now.clone(),
         updated_at: now,
     })
@@ -293,9 +312,17 @@ pub fn update_task(
     Ok(())
 }
 
+pub fn set_task_awaiting_input(conn: &Connection, id: &str, waiting: Option<&str>) -> AppResult<()> {
+    conn.execute(
+        "UPDATE tasks SET awaiting_input = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, waiting, now_iso()],
+    )?;
+    Ok(())
+}
+
 pub fn reset_task_for_retry(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute(
-        "UPDATE tasks SET status = 'queued', progress = 0, message = '重试排队中', result_json = NULL, updated_at = ?2 WHERE id = ?1",
+        "UPDATE tasks SET status = 'queued', progress = 0, message = '重试排队中', result_json = NULL, awaiting_input = NULL, updated_at = ?2 WHERE id = ?1",
         params![id, now_iso()],
     )?;
     Ok(())
@@ -457,6 +484,43 @@ mod tests {
         assert!(s.fake_mode);
         assert!(!s.headless);
         assert_eq!(s.max_history, 50);
+    }
+
+    #[test]
+    fn awaiting_input_roundtrip_and_legacy_migration() {
+        let conn = mem();
+        let task = create_task(&conn, "douyin", "acc_1", "douyin_a", "标题", "{}").unwrap();
+        assert!(task.awaiting_input.is_none());
+
+        set_task_awaiting_input(&conn, &task.id, Some("sms_code")).unwrap();
+        let t = get_task(&conn, &task.id).unwrap().unwrap();
+        assert_eq!(t.awaiting_input.as_deref(), Some("sms_code"));
+
+        reset_task_for_retry(&conn, &task.id).unwrap();
+        let t = get_task(&conn, &task.id).unwrap().unwrap();
+        assert_eq!(t.status, "queued");
+        assert!(t.awaiting_input.is_none());
+
+        // 旧版本数据库没有 awaiting_input 列，init_schema 应自动补列。
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY, platform TEXT NOT NULL, account_id TEXT NOT NULL,
+                    account_name TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+                    progress INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL, result_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        init_schema(&legacy).unwrap();
+        let mut stmt = legacy.prepare("PRAGMA table_info(tasks)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(cols.iter().any(|c| c == "awaiting_input"), "columns: {cols:?}");
     }
 
     #[test]
