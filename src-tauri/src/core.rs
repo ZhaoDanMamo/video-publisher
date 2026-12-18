@@ -503,6 +503,12 @@ impl Core {
                 chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
                     .map_err(|_| AppError::Msg(format!("{label}：定时时间格式应为 YYYY-MM-DD HH:MM")))?;
             }
+            let weibo_cover = clean_opt(&item.cover).or_else(|| clean_opt(&item.cover_portrait));
+            if cover_required(platform) && weibo_cover.is_none() {
+                return Err(AppError::Msg(format!(
+                    "{label}：发布视频必须上传封面图（选择 3:4 竖版封面即可）"
+                )));
+            }
             for (field_label, p) in [
                 ("封面", &item.cover),
                 ("横版封面", &item.cover_landscape),
@@ -513,15 +519,24 @@ impl Core {
                     if !settings.fake_mode && !path.is_file() {
                         return Err(AppError::Msg(format!("{label}：{field_label}文件不存在：{p}")));
                     }
-                    if platform == "weibo" && field_label == "封面" && path.is_file() {
-                        if let Ok(meta) = std::fs::metadata(path) {
+                }
+            }
+            if platform == "weibo" {
+                for (field_label, p) in [
+                    ("封面", &item.cover),
+                    ("竖版封面", &item.cover_portrait),
+                ] {
+                    if let Some(p) = p.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        if let Ok(meta) = std::fs::metadata(p) {
                             if meta.len() > 5 * 1024 * 1024 {
-                                return Err(AppError::Msg("微博：封面图片需小于 5MB".into()));
+                                return Err(AppError::Msg(format!("微博：{field_label}图片需小于 5MB")));
                             }
                         }
                     }
                 }
             }
+            // 作品类型 / 声明校验（四平台都必须经过统一归一化；不合法直接拒绝，不静默降级）
+            let decl = normalize_declaration(platform, item).map_err(AppError::Msg)?;
             let tags: Vec<String> = item
                 .tags
                 .iter()
@@ -542,8 +557,14 @@ impl Core {
                 "coverLandscape": clean_opt(&item.cover_landscape),
                 "collection": clean_opt(&item.collection),
                 "shortTitle": clean_opt(&item.short_title),
-                "category": clean_opt(&item.category),
-                "declaration": clean_opt(&item.declaration),
+                "contentDeclaration": decl.content_declaration,
+                "videoType": decl.video_type,
+                "isOriginal": decl.is_original,
+                "originalCategory": decl.original_category,
+                "repostSource": decl.repost_source,
+                "shootDate": decl.shoot_date,
+                "shootRegion": decl.shoot_region,
+                "extraStatement": decl.extra_statement,
                 "draft": item.draft,
                 "clientIndex": idx,
             });
@@ -987,7 +1008,22 @@ mod tests {
         };
         assert!(core.publish_submit(schedule).is_err());
 
-        // 正常提交（演练模式，后台任务队列由 worker 执行）
+        // 校验：声明值必须属于平台允许的选项
+        let bad_decl = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "douyin".into(),
+                account_id: accounts[0].id.clone(),
+                title: "测试视频".into(),
+                content_declaration: Some("乱填的声明".into()),
+                ..Default::default()
+            }],
+        };
+        let err = core.publish_submit(bad_decl).unwrap_err().to_string();
+        assert!(err.contains("不支持的自主声明"), "unexpected error: {err}");
+
+        // 正常提交（演练模式，后台任务队列由 worker 执行，携带作品类型声明）
         let req = PublishRequest {
             video_path: "/tmp/fake.mp4".into(),
             auto_start: true,
@@ -997,6 +1033,7 @@ mod tests {
                 title: "测试视频".into(),
                 desc: "简介".into(),
                 tags: vec!["生活".into(), "测试".into()],
+                content_declaration: Some("内容由AI生成".into()),
                 ..Default::default()
             }],
         };
@@ -1006,14 +1043,72 @@ mod tests {
         assert_eq!(task.status, "success", "task failed: {task:?}");
         assert_eq!(task.progress, 100);
         assert!(task.message.contains("演练"));
+        assert_eq!(
+            task.result
+                .as_ref()
+                .and_then(|r| r.get("declaration"))
+                .and_then(|d| d.get("contentDeclaration"))
+                .and_then(|v| v.as_str()),
+            Some("内容由AI生成")
+        );
         assert!(!dir.join("cookies").join(&cookie_file).exists());
 
+        // 微博：封面必填 + 视频类型/内容声明透传到任务结果
+        let wticket = core.login_start("weibo", Some("tester_wb".into())).unwrap();
+        let wdone = wait_login(&core, &wticket.login_id).await;
+        assert_eq!(wdone.status, "success", "weibo login failed: {wdone:?}");
+        let accounts2 = core.list_accounts().unwrap();
+        let wb = accounts2.iter().find(|a| a.platform == "weibo").unwrap().clone();
+
+        let no_cover = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "weibo".into(),
+                account_id: wb.id.clone(),
+                title: "微博测试".into(),
+                video_type: Some("转载".into()),
+                content_declaration: Some("内容为转载".into()),
+                ..Default::default()
+            }],
+        };
+        let err = core.publish_submit(no_cover).unwrap_err().to_string();
+        assert!(err.contains("必须上传封面图"), "unexpected error: {err}");
+
+        let wb_req = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: true,
+            items: vec![PublishItem {
+                platform: "weibo".into(),
+                account_id: wb.id.clone(),
+                title: "微博测试".into(),
+                cover_portrait: Some("/tmp/fake-cover.png".into()),
+                video_type: Some("转载".into()),
+                content_declaration: Some("内容为转载".into()),
+                extra_statement: Some("请理性适度消费".into()),
+                ..Default::default()
+            }],
+        };
+        let wres = core.publish_submit(wb_req).unwrap();
+        let wtask = wait_task(&core, &wres.task_ids[0]).await;
+        assert_eq!(wtask.status, "success", "weibo task failed: {wtask:?}");
+        let wdecl = wtask
+            .result
+            .as_ref()
+            .and_then(|r| r.get("declaration"))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(wdecl.get("videoType").and_then(|v| v.as_str()), Some("转载"));
+        assert_eq!(wdecl.get("contentDeclaration").and_then(|v| v.as_str()), Some("内容为转载"));
+        assert_eq!(wdecl.get("extraStatement").and_then(|v| v.as_str()), Some("请理性适度消费"));
+
         let history = core.history_list(Some(10)).unwrap();
-        assert_eq!(history.len(), 1);
+        assert_eq!(history.len(), 2);
         let cancelled = core.task_cancel(&task.id).unwrap();
         assert_eq!(cancelled.status, "success");
 
         core.delete_account(&accounts[0].id).unwrap();
+        core.delete_account(&wb.id).unwrap();
         assert!(core.list_accounts().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

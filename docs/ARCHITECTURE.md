@@ -40,18 +40,22 @@
    - 校验/发布：Rust 解密到 `cookies/`（目录 0700、文件 0600）→ 运行 worker → `reseal_cookie` 重新加密（若上游刷新了 Cookie）→ 删除明文。
    - 数据库只存密文；任务/登录日志不包含 Cookie 内容。
 4. **无本地 HTTP 端口**：Tauri 2 使用进程内 IPC（`withGlobalTauri` + `window.__TAURI__.core.invoke`），没有 Flask/axum 服务、没有 CORS、没有未鉴权本地 API 风险；MCP 默认使用 stdio（由客户端 spawn），也不暴露端口。
-5. **平台白名单与约束**：`models::platform_list()` 是唯一平台元数据源；`publish_submit` 在后端再次校验（不只依赖前端），校验项包括平台合法性、账号归属与登录态、标题必填与长度（微博/抖音 30 字）、微博不支持定时、定时格式、封面路径存在性与微博封面大小。
-6. **进程清理**：所有 worker 子进程 `setsid()` 进入新会话/进程组；取消或退出时 `kill(-pid, SIGTERM/SIGKILL)` 回收 Python 与 Chromium 子进程。
-7. **演练模式**：`settings.fake_mode`（初始值可由 `VIDEO_PUBLISHER_FAKE=1` 提供）传给 worker `--fake`，完整跑通登录二维码事件、Cookie 加密、校验、队列、进度、历史，不访问真实平台。
+5. **平台白名单与约束**：`models::platform_list()` 是唯一平台元数据源（含每平台 `declaration` 选项、默认值与原创/转载/AI 预设）；`publish_submit` 在后端再次校验（不只依赖前端），校验项包括平台合法性、账号归属与登录态、标题必填与长度（微博/抖音 30 字）、微博不支持定时、定时格式、封面路径存在性与微博封面大小、微博封面必填、`normalize_declaration` 声明选项合法性、视频号转载/原创冲突与自行拍摄时间地点必填。不合法的声明直接拒绝，不静默降级。
+6. **作品类型与声明模型**：
+   - 元数据：抖音 `contentDeclaration`（自主声明 6 项，无独立原创开关）；快手 `contentDeclaration`（作者声明 5 项）；视频号 `contentDeclaration`（视频标注 7 项）+ `isOriginal` 独立原创声明 + `originalCategory`（原创时必填）+ `repostSource`（转载时选填）+ `shootDate`/`shootRegion`（自行拍摄时必填）；微博 `videoType`（原创/二创/转载）+ `contentDeclaration` + `extraStatement`（可选补充声明）。
+   - 一键预设：`declaration.presets.{original,repost,ai}` 定义四平台映射，前端“原创 / 转载 / AI 生成”按钮按 `platform_list` 返回的预设写入各平台表单，仍可单平台微调；MCP 调用方可直接读取同一份预设自行套用。
+   - 自动化：`worker/worker.py` 将归一化后的字段写入 worker 请求；抖音直接传上游 `declaration`（若为空上游会默认选择“内容由AI生成”，因此始终显式传入）；快手/视频号/微博由 `worker/declaration_patches.py` 的 `Patched*` 子类在既有 `main()` 流程中接管声明步骤（不修改上游文件），用户显式选择的非空选项设置失败时抛错终止（fail-closed）；演练模式在任务结果 `declaration` 中回显收到的声明字段。
+7. **进程清理**：所有 worker 子进程 `setsid()` 进入新会话/进程组；取消或退出时 `kill(-pid, SIGTERM/SIGKILL)` 回收 Python 与 Chromium 子进程。
+8. **演练模式**：`settings.fake_mode`（初始值可由 `VIDEO_PUBLISHER_FAKE=1` 提供）传给 worker `--fake`，完整跑通登录二维码事件、Cookie 加密、校验、队列、进度、历史，并回显作品类型/声明字段，不访问真实平台。
 
 ## 平台映射
 
-| 业务平台 | 平台键 | 上游模块 | 定时 | 标题上限 | 封面 |
-|---|---|---|---|---|---|
-| 抖音 | `douyin` | `uploader.douyin_uploader.main` | 支持 | 30（产品层约束） | 3:4 + 4:3 |
-| 快手 | `kuaishou` | `uploader.ks_uploader.main` | 支持 | 无 | 单封面（3:4 优先） |
-| 视频号 | `tencent` | `uploader.tencent_uploader.main` | 支持 | 无 | 3:4 + 4:3，支持草稿/短标题/合集 |
-| 微博 | `weibo` | `uploader.weibo_uploader.main` | 不支持 | 30 | 单封面（<5MB） |
+| 业务平台 | 平台键 | 上游模块 | 定时 | 标题上限 | 封面 | 声明 / 标注 |
+|---|---|---|---|---|---|---|
+| 抖音 | `douyin` | `uploader.douyin_uploader.main` | 支持 | 30（产品层约束） | 3:4 + 4:3 | 自主声明 6 项（无独立原创开关） |
+| 快手 | `kuaishou` | `uploader.ks_uploader.main` | 支持 | 无 | 单封面（3:4 优先） | 作者声明 5 项（补丁选择） |
+| 视频号 | `tencent` | `uploader.tencent_uploader.main` | 支持 | 无 | 3:4 + 4:3，支持草稿/短标题/合集 | 视频标注 7 项 + 原创声明/原创类型 + 转载来源/拍摄信息 |
+| 微博 | `weibo` | `uploader.weibo_uploader.main` | 不支持 | 30 | 单封面必填（<5MB） | 视频类型（原创/二创/转载）+ 内容声明 + 补充声明 |
 
 > 上游主线 `sau_commands/tencent.py` 实际默认注册了定时参数，微博模块无定时参数；产品层按 `models::supports_schedule` 控制。
 
@@ -64,7 +68,7 @@
 
 ## 后续演进
 
-- **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、声明、草稿等字段目前已透传上游请求结构，但未逐项实测）。
+- **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、草稿等字段已透传上游请求结构但未逐项实测；四平台作品类型/声明自动化已按 QianFan-Sync/上游选择器实现，需逐一确认页面 DOM、选项文案与弹窗流程是否与当前线上版本一致）。
 - **自包含 .app**：把 Python venv、Chromium、worker 源码复制进 `VideoPublisher.app/Contents/Resources/`，`WorkerConfig::discover` 已预留 `../Resources/worker` 探测分支；随后脱离项目目录也能运行（数据目录回退到 Application Support）。
 - **Windows 迁移**：Rust 代码仅 `worker.rs` 进程组、`crypto.rs` Keychain 有 `cfg(unix)` 分支；替换为 Job Object / Windows Credential Manager + DPAPI，Windows 运行时组装（python embeddable、chromium win64）与 WebView2 检查即可。
 - **Agent 能力**：MCP 现为 stdio 8 工具；如需桌面端常驻 + MCP 子进程共享登录态，可增加 Unix Socket 控制通道与本机 HTTP（仅 127.0.0.1 + Token）。

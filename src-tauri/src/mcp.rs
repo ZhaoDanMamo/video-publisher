@@ -63,15 +63,35 @@ pub struct McpPublishItem {
     /// 短标题（视频号）
     #[serde(default)]
     pub short_title: Option<String>,
-    /// 原创分类（视频号）
-    #[serde(default)]
-    pub category: Option<String>,
-    /// 自主声明（抖音）
-    #[serde(default)]
-    pub declaration: Option<String>,
     /// 视频号：保存为草稿（不直接发布）
     #[serde(default)]
     pub draft: Option<bool>,
+    /// 作品类型声明（必填，缺省取平台默认值）：
+    /// 抖音=自主声明；快手=作者声明；视频号=视频标注；微博=内容声明。
+    /// 合法选项见 platform_list 返回的 declaration.options（如 AI 生成 / 转载 / 不声明）。
+    #[serde(default)]
+    pub content_declaration: Option<String>,
+    /// 微博：视频类型，可选 原创 / 二创 / 转载（缺省 原创）。
+    #[serde(default)]
+    pub video_type: Option<String>,
+    /// 视频号：是否声明原创（true=原创，false=非原创；与视频标注独立）。
+    #[serde(default)]
+    pub is_original: Option<bool>,
+    /// 视频号：原创类型（is_original=true 时必填，以发布页「原创类型」选项为准，可先看 platform_list 的 originalCategories）。
+    #[serde(default)]
+    pub original_category: Option<String>,
+    /// 视频号：转载来源（视频标注=内容为转载时可选填）。
+    #[serde(default)]
+    pub repost_source: Option<String>,
+    /// 视频号：拍摄日期 YYYY-MM-DD（视频标注=内容为自行拍摄时必填）。
+    #[serde(default)]
+    pub shoot_date: Option<String>,
+    /// 视频号：拍摄地点，按 [国家, 省, 市] 传入（视频标注=内容为自行拍摄时必填）。
+    #[serde(default)]
+    pub shoot_region: Option<Vec<String>>,
+    /// 微博：可选补充声明（内容可能引人不适 / 含有高危险行为 / 请理性适度消费 / 未成年人请在监护人指导下浏览）。
+    #[serde(default)]
+    pub extra_statement: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -124,7 +144,7 @@ impl McpServer {
         serde_json::to_string_pretty(&account).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "提交多平台视频发布任务。每项包含平台、账号与各自的标题/简介/话题/封面/定时等；默认立即返回 taskIds，可用 task_get/task_list 查询进度。发布前请先调用 platform_list 和 account_list。")]
+    #[tool(description = "提交多平台视频发布任务。每项包含平台、账号与各自的标题/简介/话题/封面/定时/作品类型声明等。发布前请先调用 platform_list（查看各平台 declaration 选项与 original/repost/ai 预设）和 account_list；不传 content_declaration 时使用平台默认（不声明）。默认立即返回 taskIds，可用 task_get/task_list 查询进度。微博必须提供 cover 或 cover_portrait。")]
     async fn video_publish(&self, Parameters(args): Parameters<VideoPublishArgs>) -> Result<String, String> {
         let request = PublishRequest {
             video_path: args.video_path,
@@ -143,9 +163,15 @@ impl McpServer {
                     cover_landscape: i.cover_landscape,
                     collection: i.collection,
                     short_title: i.short_title,
-                    category: i.category,
-                    declaration: i.declaration,
                     draft: i.draft.unwrap_or(false),
+                    content_declaration: i.content_declaration,
+                    video_type: i.video_type,
+                    is_original: i.is_original,
+                    original_category: i.original_category,
+                    repost_source: i.repost_source,
+                    shoot_date: i.shoot_date,
+                    shoot_region: i.shoot_region,
+                    extra_statement: i.extra_statement,
                 })
                 .collect(),
             auto_start: true,

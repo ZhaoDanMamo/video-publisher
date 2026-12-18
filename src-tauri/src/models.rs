@@ -14,9 +14,258 @@ pub struct PlatformInfo {
     pub supports_cover: bool,
     pub supports_dual_cover: bool,
     pub supports_collection: bool,
+    /// 平台发布页是否强制要求封面（目前微博为必填）。
+    pub cover_required: bool,
     pub login_hint: String,
     pub notes: String,
     pub fields: Vec<String>,
+    /// 作品类型 / 声明 / 标注相关字段的元数据与一键套用预设。
+    pub declaration: DeclarationMeta,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectOption {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn opt(value: &str) -> SelectOption {
+    SelectOption {
+        label: value.to_string(),
+        value: value.to_string(),
+        note: None,
+    }
+}
+
+fn opt_note(value: &str, note: &str) -> SelectOption {
+    SelectOption {
+        label: value.to_string(),
+        value: value.to_string(),
+        note: Some(note.to_string()),
+    }
+}
+
+/// “一键套用作品类型”时写入平台声明字段的动作。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetAction {
+    pub content_declaration: String,
+    #[serde(default)]
+    pub video_type: Option<String>,
+    #[serde(default)]
+    pub is_original: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarationPresets {
+    /// 原创 / 自主创作
+    pub original: PresetAction,
+    /// 转载 / 素材来源于网络
+    pub repost: PresetAction,
+    /// AI 生成
+    pub ai: PresetAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarationMeta {
+    /// 主字段名：抖音=自主声明；快手=作者声明；视频号=视频标注；微博=内容声明
+    pub label: String,
+    pub options: Vec<SelectOption>,
+    pub default_value: String,
+    pub required: bool,
+    /// 微博：是否支持“视频类型（原创 / 二创 / 转载）”
+    pub supports_video_type: bool,
+    pub video_type_options: Vec<SelectOption>,
+    pub default_video_type: Option<String>,
+    /// 视频号：是否支持独立的“原创声明”开关
+    pub supports_original: bool,
+    /// 视频号：原创类型建议值（允许自由填写，以发布页为准）
+    pub original_categories: Vec<String>,
+    /// 微博：可选补充声明
+    pub supports_extra_statement: bool,
+    pub extra_statement_options: Vec<SelectOption>,
+    /// 视频号：内容为转载时是否支持“转载来源”
+    pub supports_repost_source: bool,
+    /// 视频号：内容为自行拍摄时是否需要“拍摄时间 + 拍摄地点”
+    pub supports_shoot_info: bool,
+    pub presets: DeclarationPresets,
+    pub note: String,
+}
+
+pub const DECLARATION_KS_NONE: &str = "内容无需添加声明";
+pub const DECLARATION_DY_NONE: &str = "无需添加自主声明";
+pub const DECLARATION_CHANNELS_NONE: &str = "无需标注";
+pub const DECLARATION_CHANNELS_REPOST: &str = "内容为转载";
+pub const DECLARATION_CHANNELS_SELF_SHOOT: &str = "内容为自行拍摄";
+pub const DECLARATION_WEIBO_NONE: &str = "内容无需标注";
+pub const WEIBO_VIDEO_TYPES: [&str; 3] = ["原创", "二创", "转载"];
+
+fn preset(content: &str, video_type: Option<&str>, is_original: Option<bool>) -> PresetAction {
+    PresetAction {
+        content_declaration: content.to_string(),
+        video_type: video_type.map(|s| s.to_string()),
+        is_original,
+    }
+}
+
+/// 四平台“作品类型 / 声明 / 标注”元数据（与 worker 的真实发布页自动化选项保持一致）。
+pub fn declaration_meta(platform: &str) -> Option<DeclarationMeta> {
+    match platform {
+        "douyin" => Some(DeclarationMeta {
+            label: "自主声明".into(),
+            options: vec![
+                opt_note(DECLARATION_DY_NONE, "不添加任何自主声明（默认）"),
+                opt_note("内容由AI生成", "含 AI 生成合成内容时请如实选择"),
+                opt_note("内容为转载信息", "转载他人内容时选择"),
+                opt("内容为个人观点或见解"),
+                opt("内容含营销推广信息"),
+                opt("虚构演绎，仅供娱乐"),
+            ],
+            default_value: DECLARATION_DY_NONE.into(),
+            required: true,
+            supports_video_type: false,
+            video_type_options: vec![],
+            default_video_type: None,
+            supports_original: false,
+            original_categories: vec![],
+            supports_extra_statement: false,
+            extra_statement_options: vec![],
+            supports_repost_source: false,
+            supports_shoot_info: false,
+            presets: DeclarationPresets {
+                original: preset(DECLARATION_DY_NONE, None, None),
+                repost: preset("内容为转载信息", None, None),
+                ai: preset("内容由AI生成", None, None),
+            },
+            note: "抖音发布页「添加自主声明」为单选；界面始终会向发布页提交一个声明值，不会隐式默认成 AI 声明。".into(),
+        }),
+        "kuaishou" => Some(DeclarationMeta {
+            label: "作者声明".into(),
+            options: vec![
+                opt_note(DECLARATION_KS_NONE, "不设置作者声明（默认，自动化直接跳过）"),
+                opt_note("内容为AI生成", "含 AI 生成合成内容时请如实选择"),
+                opt("演绎情节，仅供娱乐"),
+                opt("个人观点，仅供参考"),
+                opt_note("素材来源于网络", "素材来自网络 / 转载时选择"),
+            ],
+            default_value: DECLARATION_KS_NONE.into(),
+            required: true,
+            supports_video_type: false,
+            video_type_options: vec![],
+            default_video_type: None,
+            supports_original: false,
+            original_categories: vec![],
+            supports_extra_statement: false,
+            extra_statement_options: vec![],
+            supports_repost_source: false,
+            supports_shoot_info: false,
+            presets: DeclarationPresets {
+                original: preset(DECLARATION_KS_NONE, None, None),
+                repost: preset("素材来源于网络", None, None),
+                ai: preset("内容为AI生成", None, None),
+            },
+            note: "快手发布页「作者声明」为下拉单选；选择「内容无需添加声明」时 worker 会跳过该步骤，其余选项自动选择。".into(),
+        }),
+        "tencent" => Some(DeclarationMeta {
+            label: "视频标注".into(),
+            options: vec![
+                opt_note(DECLARATION_CHANNELS_NONE, "不添加视频标注（默认）"),
+                opt_note("含AI生成内容", "含 AI 生成合成内容时请如实选择"),
+                opt("内容为虚构剧情，仅供娱乐"),
+                opt("个人观点，仅供参考"),
+                opt("内容包含营销广告"),
+                opt_note(DECLARATION_CHANNELS_SELF_SHOOT, "需填写拍摄时间与拍摄地点"),
+                opt_note(DECLARATION_CHANNELS_REPOST, "可填写转载来源"),
+            ],
+            default_value: DECLARATION_CHANNELS_NONE.into(),
+            required: true,
+            supports_video_type: false,
+            video_type_options: vec![],
+            default_video_type: None,
+            supports_original: true,
+            original_categories: vec![
+                "生活".into(),
+                "知识".into(),
+                "影视".into(),
+                "音乐".into(),
+                "美食".into(),
+                "旅游".into(),
+                "搞笑".into(),
+                "游戏".into(),
+                "体育".into(),
+                "时尚".into(),
+                "科技".into(),
+                "汽车".into(),
+                "财经".into(),
+                "情感".into(),
+                "母婴".into(),
+                "教育".into(),
+                "健康".into(),
+                "三农".into(),
+                "职场".into(),
+                "舞蹈".into(),
+                "动漫".into(),
+                "艺术".into(),
+                "摄影".into(),
+                "宠物".into(),
+                "家居".into(),
+                "手工".into(),
+                "户外".into(),
+                "综艺".into(),
+                "纪录片".into(),
+                "其他".into(),
+            ],
+            supports_extra_statement: false,
+            extra_statement_options: vec![],
+            supports_repost_source: true,
+            supports_shoot_info: true,
+            presets: DeclarationPresets {
+                original: preset(DECLARATION_CHANNELS_NONE, None, Some(true)),
+                repost: preset(DECLARATION_CHANNELS_REPOST, None, Some(false)),
+                ai: preset("含AI生成内容", None, Some(false)),
+            },
+            note: "「视频标注」与「原创声明」是两个独立字段：开启原创声明需同意《视频号原创声明使用条款》并填写原创类型，且不得与「内容为转载」同时选择；视频标注选「内容为自行拍摄」时需填写拍摄日期与拍摄地点（国家/省/市）。".into(),
+        }),
+        "weibo" => Some(DeclarationMeta {
+            label: "内容声明".into(),
+            options: vec![
+                opt_note(DECLARATION_WEIBO_NONE, "不标注（默认）"),
+                opt_note("内容为转载", "转载内容选择"),
+                opt_note("含AI生成内容", "含 AI 生成合成内容时请如实选择"),
+                opt("含虚构演绎内容"),
+                opt("个人观点，仅供参考"),
+                opt("内容含营销信息"),
+            ],
+            default_value: DECLARATION_WEIBO_NONE.into(),
+            required: true,
+            supports_video_type: true,
+            video_type_options: vec![opt("原创"), opt("二创"), opt("转载")],
+            default_video_type: Some("原创".into()),
+            supports_original: false,
+            original_categories: vec![],
+            supports_extra_statement: true,
+            extra_statement_options: vec![
+                opt("内容可能引人不适，请谨慎观看"),
+                opt("内容含有高危险行为，请勿模仿"),
+                opt("请理性适度消费"),
+                opt("未成年人请在监护人指导下浏览"),
+            ],
+            supports_repost_source: false,
+            supports_shoot_info: false,
+            presets: DeclarationPresets {
+                original: preset(DECLARATION_WEIBO_NONE, Some("原创"), None),
+                repost: preset("内容为转载", Some("转载"), None),
+                ai: preset("含AI生成内容", Some("原创"), None),
+            },
+            note: "「视频类型（原创 / 二创 / 转载）」与「内容声明」都是微博发布页必选项；旧版发布页只支持基础声明，若选择「个人观点，仅供参考 / 内容含营销信息」需要新版声明界面。".into(),
+        }),
+        _ => None,
+    }
 }
 
 pub fn platform_list() -> Vec<PlatformInfo> {
@@ -31,18 +280,20 @@ pub fn platform_list() -> Vec<PlatformInfo> {
             supports_cover: true,
             supports_dual_cover: true,
             supports_collection: true,
+            cover_required: false,
             login_hint: "打开抖音创作者中心，使用抖音 App 扫码登录".into(),
             notes: "标题建议不超过 30 字；支持 4:3 横版与 3:4 竖版双封面；发布时可能触发短信二次验证。".into(),
             fields: vec![
                 "title".into(),
                 "desc".into(),
                 "tags".into(),
+                "contentDeclaration".into(),
                 "schedule".into(),
                 "coverPortrait".into(),
                 "coverLandscape".into(),
                 "collection".into(),
-                "declaration".into(),
             ],
+            declaration: declaration_meta("douyin").unwrap(),
         },
         PlatformInfo {
             id: "kuaishou".into(),
@@ -54,16 +305,19 @@ pub fn platform_list() -> Vec<PlatformInfo> {
             supports_cover: true,
             supports_dual_cover: false,
             supports_collection: true,
+            cover_required: false,
             login_hint: "打开快手创作者平台，使用快手 App 扫码登录".into(),
             notes: "支持标题、简介、话题、封面与定时发布；合集必须已在平台侧存在。".into(),
             fields: vec![
                 "title".into(),
                 "desc".into(),
                 "tags".into(),
+                "contentDeclaration".into(),
                 "schedule".into(),
                 "coverPortrait".into(),
                 "collection".into(),
             ],
+            declaration: declaration_meta("kuaishou").unwrap(),
         },
         PlatformInfo {
             id: "tencent".into(),
@@ -75,20 +329,27 @@ pub fn platform_list() -> Vec<PlatformInfo> {
             supports_cover: true,
             supports_dual_cover: true,
             supports_collection: true,
+            cover_required: false,
             login_hint: "打开视频号助手，使用微信扫码登录".into(),
             notes: "支持 4:3 横版与 3:4 竖版双封面、合集、短标题与草稿；登录依赖微信扫码。".into(),
             fields: vec![
                 "title".into(),
                 "desc".into(),
                 "tags".into(),
+                "contentDeclaration".into(),
+                "isOriginal".into(),
+                "originalCategory".into(),
+                "repostSource".into(),
+                "shootDate".into(),
+                "shootRegion".into(),
                 "schedule".into(),
                 "coverPortrait".into(),
                 "coverLandscape".into(),
                 "shortTitle".into(),
-                "category".into(),
                 "collection".into(),
                 "draft".into(),
             ],
+            declaration: declaration_meta("tencent").unwrap(),
         },
         PlatformInfo {
             id: "weibo".into(),
@@ -100,14 +361,19 @@ pub fn platform_list() -> Vec<PlatformInfo> {
             supports_cover: true,
             supports_dual_cover: false,
             supports_collection: false,
+            cover_required: true,
             login_hint: "打开微博登录页，使用微博 App 扫码登录".into(),
-            notes: "视频标题最多 30 个字；封面图片建议小于 5MB；当前主线实现不支持定时发布。".into(),
+            notes: "标题最多 30 个字；视频发布必须上传封面且小于 5MB；当前主线实现不支持定时发布。".into(),
             fields: vec![
                 "title".into(),
                 "desc".into(),
                 "tags".into(),
+                "videoType".into(),
+                "contentDeclaration".into(),
+                "extraStatement".into(),
                 "coverPortrait".into(),
             ],
+            declaration: declaration_meta("weibo").unwrap(),
         },
     ]
 }
@@ -135,6 +401,10 @@ pub fn title_limit(id: &str) -> Option<usize> {
         "douyin" | "weibo" => Some(30),
         _ => None,
     }
+}
+
+pub fn cover_required(id: &str) -> bool {
+    id == "weibo"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -195,11 +465,32 @@ pub struct PublishItem {
     #[serde(default)]
     pub short_title: Option<String>,
     #[serde(default)]
-    pub category: Option<String>,
-    #[serde(default)]
-    pub declaration: Option<String>,
-    #[serde(default)]
     pub draft: bool,
+    // ---------------- 作品类型 / 声明 / 标注 ----------------
+    /// 抖音=自主声明；快手=作者声明；视频号=视频标注；微博=内容声明。
+    #[serde(default)]
+    pub content_declaration: Option<String>,
+    /// 微博：视频类型（原创 / 二创 / 转载）。
+    #[serde(default)]
+    pub video_type: Option<String>,
+    /// 视频号：是否声明原创（与视频标注相互独立）。
+    #[serde(default)]
+    pub is_original: Option<bool>,
+    /// 视频号：原创类型（原创声明开启时可选，以发布页选项为准）。
+    #[serde(default)]
+    pub original_category: Option<String>,
+    /// 视频号：转载来源（视频标注=内容为转载时使用）。
+    #[serde(default)]
+    pub repost_source: Option<String>,
+    /// 视频号：拍摄日期 YYYY-MM-DD（视频标注=内容为自行拍摄时必填）。
+    #[serde(default)]
+    pub shoot_date: Option<String>,
+    /// 视频号：拍摄地点，按国家/省/市顺序（视频标注=内容为自行拍摄时必填）。
+    #[serde(default)]
+    pub shoot_region: Option<Vec<String>>,
+    /// 微博：可选补充声明（仅新版内容声明界面支持）。
+    #[serde(default)]
+    pub extra_statement: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -274,4 +565,238 @@ pub struct DraftInput {
     pub name: String,
     #[serde(default)]
     pub payload: Value,
+}
+
+/// 校验并归一化后的声明配置（写入任务 payload 传给 worker）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedDeclaration {
+    pub content_declaration: String,
+    pub video_type: Option<String>,
+    pub is_original: bool,
+    pub original_category: Option<String>,
+    pub repost_source: Option<String>,
+    pub shoot_date: Option<String>,
+    pub shoot_region: Option<Vec<String>>,
+    pub extra_statement: Option<String>,
+}
+
+fn clean_text(value: &Option<String>) -> Option<String> {
+    value
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 根据平台规则校验并归一化“类型 / 声明”字段。所有拒绝都返回用户可读的中文错误。
+pub fn normalize_declaration(platform: &str, item: &PublishItem) -> Result<NormalizedDeclaration, String> {
+    let meta = declaration_meta(platform).ok_or_else(|| format!("不支持的平台：{platform}"))?;
+    let label = platform_name(platform).unwrap_or(platform);
+
+    let content = clean_text(&item.content_declaration).unwrap_or_else(|| meta.default_value.clone());
+    if !meta.options.iter().any(|o| o.value == content) {
+        return Err(format!("{label}：不支持的{}「{content}」", meta.label));
+    }
+    let mut out = NormalizedDeclaration {
+        content_declaration: content.clone(),
+        ..Default::default()
+    };
+
+    if platform == "weibo" {
+        let video_type = clean_text(&item.video_type).unwrap_or_else(|| {
+            meta.default_video_type.clone().unwrap_or_else(|| "原创".to_string())
+        });
+        if !WEIBO_VIDEO_TYPES.contains(&video_type.as_str()) {
+            return Err(format!("微博：不支持的视频类型「{video_type}」（可选：原创 / 二创 / 转载）"));
+        }
+        let extra = clean_text(&item.extra_statement);
+        if let Some(extra) = &extra {
+            if !meta.extra_statement_options.iter().any(|o| &o.value == extra) {
+                return Err(format!("微博：不支持的补充声明「{extra}」"));
+            }
+        }
+        out.video_type = Some(video_type);
+        out.extra_statement = extra;
+    }
+
+    if platform == "tencent" {
+        let is_original = item.is_original.unwrap_or(false);
+        if is_original && content == DECLARATION_CHANNELS_REPOST {
+            return Err("视频号：视频标注为「内容为转载」时不能同时声明原创".into());
+        }
+        out.is_original = is_original;
+        if is_original {
+            let cat = clean_text(&item.original_category).ok_or_else(|| {
+                "视频号：开启原创声明时必须填写原创类型（以发布页「原创类型」选项为准，如 生活/知识/影视）"
+                    .to_string()
+            })?;
+            if cat.chars().count() > 30 {
+                return Err("视频号：原创类型过长（最多 30 个字符）".into());
+            }
+            out.original_category = Some(cat);
+        }
+        if content == DECLARATION_CHANNELS_REPOST {
+            if let Some(src) = clean_text(&item.repost_source) {
+                if src.chars().count() > 200 {
+                    return Err("视频号：转载来源过长（最多 200 字）".into());
+                }
+                out.repost_source = Some(src);
+            }
+        }
+        if content == DECLARATION_CHANNELS_SELF_SHOOT {
+            let date = clean_text(&item.shoot_date)
+                .ok_or_else(|| "视频号：选择「内容为自行拍摄」时必须填写拍摄日期（YYYY-MM-DD）".to_string())?;
+            if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+                return Err(format!("视频号：拍摄日期格式应为 YYYY-MM-DD（当前「{date}」）"));
+            }
+            let region: Vec<String> = item
+                .shoot_region
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if region.is_empty() {
+                return Err("视频号：选择「内容为自行拍摄」时必须填写拍摄地点（如 中国/广东/深圳）".into());
+            }
+            if region.len() > 3 {
+                return Err("视频号：拍摄地点最多填写三级（国家/省/市）".into());
+            }
+            out.shoot_date = Some(date);
+            out.shoot_region = Some(region);
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declaration_metadata_is_self_consistent() {
+        for platform in ["douyin", "kuaishou", "tencent", "weibo"] {
+            let meta = declaration_meta(platform).unwrap();
+            assert!(!meta.label.is_empty());
+            assert!(meta.options.len() >= 5, "{platform} options too few");
+            assert!(
+                meta.options.iter().any(|o| o.value == meta.default_value),
+                "{platform} default value missing from options"
+            );
+            for (name, action) in [
+                ("original", &meta.presets.original),
+                ("repost", &meta.presets.repost),
+                ("ai", &meta.presets.ai),
+            ] {
+                assert!(
+                    meta.options.iter().any(|o| o.value == action.content_declaration),
+                    "{platform}.{name} preset declaration not in options: {}",
+                    action.content_declaration
+                );
+                if let Some(vt) = &action.video_type {
+                    assert!(meta.video_type_options.iter().any(|o| &o.value == vt));
+                }
+            }
+            // 关键语义：AI 预设必须包含 AI 字样，转载预设包含转载/网络字样
+            assert!(meta.presets.ai.content_declaration.contains("AI"));
+            assert!(
+                meta.presets.repost.content_declaration.contains("转载")
+                    || meta.presets.repost.content_declaration.contains("网络")
+            );
+        }
+        let tencent = declaration_meta("tencent").unwrap();
+        assert!(tencent.supports_original);
+        assert_eq!(tencent.presets.repost.is_original, Some(false));
+        assert_eq!(tencent.presets.original.is_original, Some(true));
+        assert_eq!(tencent.presets.ai.is_original, Some(false));
+        let weibo = declaration_meta("weibo").unwrap();
+        assert!(weibo.supports_video_type);
+        assert_eq!(weibo.presets.repost.video_type.as_deref(), Some("转载"));
+        assert_eq!(weibo.presets.original.video_type.as_deref(), Some("原创"));
+    }
+
+    #[test]
+    fn normalize_defaults_and_validation() {
+        // 默认值
+        let d = normalize_declaration("douyin", &PublishItem::default()).unwrap();
+        assert_eq!(d.content_declaration, DECLARATION_DY_NONE);
+        let w = normalize_declaration("weibo", &PublishItem::default()).unwrap();
+        assert_eq!(w.video_type.as_deref(), Some("原创"));
+        assert_eq!(w.content_declaration, DECLARATION_WEIBO_NONE);
+
+        // 非法选项
+        let bad = PublishItem { content_declaration: Some("乱填".into()), ..Default::default() };
+        assert!(normalize_declaration("douyin", &bad).is_err());
+        let bad = PublishItem { video_type: Some("三创".into()), ..Default::default() };
+        assert!(normalize_declaration("weibo", &bad).is_err());
+        let bad = PublishItem { extra_statement: Some("乱填".into()), ..Default::default() };
+        assert!(normalize_declaration("weibo", &bad).is_err());
+
+        // 视频号：转载 + 原创 冲突
+        let conflict = PublishItem {
+            content_declaration: Some("内容为转载".into()),
+            is_original: Some(true),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &conflict).is_err());
+
+        // 视频号：转载来源只在转载时保留
+        let repost = PublishItem {
+            content_declaration: Some("内容为转载".into()),
+            repost_source: Some("  某媒体  ".into()),
+            is_original: Some(false),
+            ..Default::default()
+        };
+        let n = normalize_declaration("tencent", &repost).unwrap();
+        assert_eq!(n.repost_source.as_deref(), Some("某媒体"));
+        let not_repost = PublishItem {
+            content_declaration: Some("无需标注".into()),
+            repost_source: Some("应被忽略".into()),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &not_repost).unwrap().repost_source.is_none());
+
+        // 视频号：自行拍摄必须填日期和地点
+        let shoot_missing = PublishItem {
+            content_declaration: Some("内容为自行拍摄".into()),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &shoot_missing).is_err());
+        let shoot_bad_date = PublishItem {
+            content_declaration: Some("内容为自行拍摄".into()),
+            shoot_date: Some("2026/12/18".into()),
+            shoot_region: Some(vec!["中国".into(), "广东".into(), "深圳".into()]),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &shoot_bad_date).is_err());
+        let shoot_ok = PublishItem {
+            content_declaration: Some("内容为自行拍摄".into()),
+            shoot_date: Some("2026-12-18".into()),
+            shoot_region: Some(vec![" 中国 ".into(), "广东".into(), "深圳".into(), "".into()]),
+            ..Default::default()
+        };
+        let n = normalize_declaration("tencent", &shoot_ok).unwrap();
+        assert_eq!(n.shoot_date.as_deref(), Some("2026-12-18"));
+        assert_eq!(n.shoot_region.unwrap(), vec!["中国", "广东", "深圳"]);
+
+        // 视频号：原创声明 + 原创类型
+        let original_missing = PublishItem { is_original: Some(true), ..Default::default() };
+        assert!(normalize_declaration("tencent", &original_missing).is_err());
+        let original = PublishItem {
+            is_original: Some(true),
+            original_category: Some("知识".into()),
+            ..Default::default()
+        };
+        let n = normalize_declaration("tencent", &original).unwrap();
+        assert!(n.is_original);
+        assert_eq!(n.original_category.as_deref(), Some("知识"));
+        let non_original = PublishItem {
+            is_original: Some(false),
+            original_category: Some("应被忽略".into()),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &non_original).unwrap().original_category.is_none());
+    }
 }

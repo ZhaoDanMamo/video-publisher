@@ -133,6 +133,30 @@ def main() -> int:
         platforms = json.loads(tool_text(read_response(proc, 3)))
         print("platform_list ->", [p["name"] for p in platforms])
         assert [p["id"] for p in platforms] == ["douyin", "kuaishou", "tencent", "weibo"]
+        by_id = {p["id"]: p for p in platforms}
+        assert len(by_id["douyin"]["declaration"]["options"]) == 6
+        assert len(by_id["kuaishou"]["declaration"]["options"]) == 5
+        assert by_id["tencent"]["declaration"]["supportsOriginal"] is True
+        assert by_id["tencent"]["declaration"]["supportsShootInfo"] is True
+        assert by_id["weibo"]["declaration"]["supportsVideoType"] is True
+        assert by_id["weibo"]["coverRequired"] is True
+        for p in platforms:
+            meta = p["declaration"]
+            opts = {o["value"] for o in meta["options"]}
+            assert meta["defaultValue"] in opts
+            for kind in ("original", "repost", "ai"):
+                assert meta["presets"][kind]["contentDeclaration"] in opts, (p["id"], kind)
+        print(
+            "declarations ->",
+            {
+                p["id"]: {
+                    "label": p["declaration"]["label"],
+                    "options": len(p["declaration"]["options"]),
+                    "aiPreset": p["declaration"]["presets"]["ai"]["contentDeclaration"],
+                }
+                for p in platforms
+            },
+        )
 
         send(
             proc,

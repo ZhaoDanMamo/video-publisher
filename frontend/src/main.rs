@@ -160,6 +160,114 @@ fn refresh_tasks(ctx: AppCtx) {
     });
 }
 
+#[derive(Clone, Copy)]
+struct DeclSignals {
+    content: RwSignal<String>,
+    video_type: RwSignal<String>,
+    is_original: RwSignal<bool>,
+    original_category: RwSignal<String>,
+    repost_source: RwSignal<String>,
+    shoot_date: RwSignal<String>,
+    shoot_region: RwSignal<String>,
+    extra_statement: RwSignal<String>,
+}
+
+impl DeclSignals {
+    fn new(content: &str, video_type: &str) -> Self {
+        Self {
+            content: RwSignal::new(content.to_string()),
+            video_type: RwSignal::new(video_type.to_string()),
+            is_original: RwSignal::new(false),
+            original_category: RwSignal::new(String::new()),
+            repost_source: RwSignal::new(String::new()),
+            shoot_date: RwSignal::new(String::new()),
+            shoot_region: RwSignal::new(String::new()),
+            extra_statement: RwSignal::new(String::new()),
+        }
+    }
+
+    fn apply(&self, action: &PresetAction) {
+        self.content.set(action.content_declaration.clone());
+        if let Some(vt) = &action.video_type {
+            self.video_type.set(vt.clone());
+        }
+        if let Some(orig) = action.is_original {
+            self.is_original.set(orig);
+            if !orig {
+                self.original_category.set(String::new());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AllDecls {
+    douyin: DeclSignals,
+    kuaishou: DeclSignals,
+    tencent: DeclSignals,
+    weibo: DeclSignals,
+}
+
+impl AllDecls {
+    fn new() -> Self {
+        Self {
+            douyin: DeclSignals::new("无需添加自主声明", ""),
+            kuaishou: DeclSignals::new("内容无需添加声明", ""),
+            tencent: DeclSignals::new("无需标注", ""),
+            weibo: DeclSignals::new("内容无需标注", "原创"),
+        }
+    }
+
+    fn for_platform(&self, id: &str) -> Option<DeclSignals> {
+        match id {
+            "douyin" => Some(self.douyin),
+            "kuaishou" => Some(self.kuaishou),
+            "tencent" => Some(self.tencent),
+            "weibo" => Some(self.weibo),
+            _ => None,
+        }
+    }
+
+    fn apply_preset(&self, kind: PresetKind, platforms: &[PlatformInfo]) -> usize {
+        let mut applied = 0;
+        for p in platforms {
+            let Some(decl) = self.for_platform(&p.id) else { continue };
+            let action = match kind {
+                PresetKind::Original => &p.declaration.presets.original,
+                PresetKind::Repost => &p.declaration.presets.repost,
+                PresetKind::Ai => &p.declaration.presets.ai,
+            };
+            decl.apply(action);
+            applied += 1;
+        }
+        applied
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetKind {
+    Original,
+    Repost,
+    Ai,
+}
+
+fn platform_short_note(id: &str) -> &'static str {
+    match id {
+        "douyin" => "支持定时 / 双封面 / 合集 / 自主声明",
+        "kuaishou" => "支持定时 / 封面 / 合集 / 作者声明",
+        "tencent" => "支持定时 / 双封面 / 合集 / 短标题 / 视频标注 + 原创声明",
+        "weibo" => "标题 ≤ 30 字 / 封面必填且 < 5MB / 暂不支持定时 / 类型必选",
+        _ => "",
+    }
+}
+
+fn split_region(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == '/' || c == '／' || c == ',' || c == '，' || c == '>' || c == '→')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
@@ -346,36 +454,50 @@ fn ToastHost() -> impl IntoView {
 // ---------------------------------------------------------------------------
 #[component]
 fn PlatformCard(
-    #[prop(into)] platform: String,
-    #[prop(into)] name: String,
-    #[prop(into)] color: String,
-    #[prop(into)] note: String,
+    meta: PlatformInfo,
     selected: RwSignal<bool>,
     account: RwSignal<String>,
+    decl: DeclSignals,
 ) -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
+    let pid: &'static str = match meta.id.as_str() {
+        "douyin" => "douyin",
+        "kuaishou" => "kuaishou",
+        "tencent" => "tencent",
+        "weibo" => "weibo",
+        _ => "unknown",
+    };
+    let name = meta.name.clone();
+    let color = meta.color.clone();
+    let dmeta = meta.declaration.clone();
+    let note = platform_short_note(pid).to_string();
+    let decl_label = dmeta.label.clone();
+    let main_options = dmeta.options.clone();
+    let video_type_options = dmeta.video_type_options.clone();
+    let extra_options = dmeta.extra_statement_options.clone();
+    let original_cats = dmeta.original_categories.clone();
+    let decl_note = dmeta.note.clone();
+    let supports_video_type = dmeta.supports_video_type;
+    let supports_original = dmeta.supports_original;
+    let supports_extra = dmeta.supports_extra_statement;
+    let supports_repost = dmeta.supports_repost_source;
+    let supports_shoot = dmeta.supports_shoot_info;
 
-    let pid_effect = platform.clone();
     Effect::new(move |_| {
         let list = ctx.accounts.get();
         let current = account.get_untracked();
         let valid = !current.is_empty()
-            && list.iter().any(|a| a.id == current && a.platform == pid_effect);
+            && list.iter().any(|a| a.id == current && a.platform == pid);
         if !valid {
-            match list.iter().find(|a| a.platform == pid_effect) {
+            match list.iter().find(|a| a.platform == pid) {
                 Some(first) => account.set(first.id.clone()),
                 None => account.set(String::new()),
             }
         }
     });
 
-    let pid_list = platform.clone();
-    let pid_hint = platform.clone();
-    let pid_disabled_class = platform.clone();
-    let pid_disabled_select = platform.clone();
-
     view! {
-        <div class="platform-card" class:selected=move || selected.get() class:disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid_disabled_class)>
+        <div class="platform-card" class:selected=move || selected.get() class:disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)>
             <div class="platform-card-head">
                 <label class="check-wrap">
                     <input
@@ -388,7 +510,7 @@ fn PlatformCard(
                 </label>
                 <span class="account-count">
                     {move || {
-                        let n = ctx.accounts.get().iter().filter(|a| a.platform == pid_hint).count();
+                        let n = ctx.accounts.get().iter().filter(|a| a.platform == pid).count();
                         if n == 0 { "未添加账号".to_string() } else { format!("{n} 个账号") }
                     }}
                 </span>
@@ -397,10 +519,10 @@ fn PlatformCard(
                 class="select"
                 prop:value=move || account.get()
                 on:change=move |ev| account.set(event_target_value(&ev))
-                disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid_disabled_select)
+                disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)
             >
                 <For
-                    each={move || ctx.accounts.get().into_iter().filter(|a| a.platform == pid_list).collect::<Vec<_>>()}
+                    each={move || ctx.accounts.get().into_iter().filter(|a| a.platform == pid).collect::<Vec<_>>()}
                     key=|a| a.id.clone()
                     children={move |a| view! {
                         <option value=a.id.clone()>
@@ -410,6 +532,216 @@ fn PlatformCard(
                 />
             </select>
             <div class="platform-note">{note}</div>
+
+            // ---------------- 作品类型与声明 ----------------
+            <div class="decl-box">
+                <div class="decl-title">
+                    <span>"作品类型与声明"</span>
+                    <span class="decl-current">
+                        {move || {
+                            let mut parts: Vec<String> = Vec::new();
+                            if supports_video_type {
+                                let vt = decl.video_type.get();
+                                if !vt.is_empty() { parts.push(vt); }
+                            }
+                            if supports_original && decl.is_original.get() {
+                                parts.push("原创声明".to_string());
+                            }
+                            let c = decl.content.get();
+                            if !c.is_empty() { parts.push(c); }
+                            parts.join(" · ")
+                        }}
+                    </span>
+                </div>
+
+                {if supports_video_type {
+                    Some(view! {
+                        <div class="decl-field">
+                            <div class="decl-label"><span>"视频类型"</span><span class="req">"*"</span></div>
+                            <div class="seg">
+                                <For
+                                    each={move || video_type_options.clone()}
+                                    key=|o| o.value.clone()
+                                    children={move |o| {
+                                        let v_active = o.value.clone();
+                                        let v_click = o.value.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="seg-btn"
+                                                class:active=move || decl.video_type.get() == v_active
+                                                on:click=move |_| decl.video_type.set(v_click.clone())
+                                            >{o.label.clone()}</button>
+                                        }
+                                    }}
+                                />
+                            </div>
+                        </div>
+                    })
+                } else {
+                    None
+                }}
+
+                <div class="decl-field">
+                    <div class="decl-label">
+                        <span>{decl_label.clone()}</span>
+                        <span class="req">"*"</span>
+                    </div>
+                    <select
+                        class="select decl-select decl-main"
+                        prop:value=move || decl.content.get()
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            if supports_repost && v == "内容为转载" {
+                                decl.is_original.set(false);
+                            }
+                            decl.content.set(v);
+                        }
+                    >
+                        <For
+                            each={move || main_options.clone()}
+                            key=|o| o.value.clone()
+                            children={|o| view! { <option value=o.value.clone()>{o.label.clone()}</option> }}
+                        />
+                    </select>
+                </div>
+
+                {if supports_original {
+                    Some(view! {
+                        <div class="decl-field">
+                            <div class="decl-label">
+                                <span>"原创声明"</span>
+                                <span class="decl-optional">"转载/二创内容请保持非原创"</span>
+                            </div>
+                            <div class="seg">
+                                <button
+                                    type="button"
+                                    class="seg-btn"
+                                    class:active=move || !decl.is_original.get()
+                                    on:click=move |_| decl.is_original.set(false)
+                                >"非原创"</button>
+                                <button
+                                    type="button"
+                                    class="seg-btn"
+                                    prop:title="开启后需同意《视频号原创声明使用条款》并填写原创类型"
+                                    class:active=move || decl.is_original.get()
+                                    on:click=move |_| {
+                                        if decl.content.get_untracked() == "内容为转载" {
+                                            decl.content.set("无需标注".to_string());
+                                        }
+                                        decl.is_original.set(true);
+                                    }
+                                >"原创"</button>
+                            </div>
+                            {move || {
+                                if decl.is_original.get() {
+                                    let cats = original_cats.clone();
+                                    Some(view! {
+                                        <div class="decl-conditional">
+                                            <input
+                                                class="input decl-input"
+                                                type="text"
+                                                list="channels-original-categories"
+                                                placeholder="原创类型（必填，以发布页为准，如 生活 / 知识 / 影视）"
+                                                prop:value=move || decl.original_category.get()
+                                                on:input=move |ev| decl.original_category.set(event_target_value(&ev))
+                                            />
+                                            <datalist id="channels-original-categories">
+                                                <For
+                                                    each={move || cats.clone()}
+                                                    key=|c| c.clone()
+                                                    children={|c| view! { <option value=c.clone()></option> }}
+                                                />
+                                            </datalist>
+                                            <div class="decl-hint">"需勾选发布页《视频号原创声明使用条款》，且不能与「内容为转载」同时选择。"</div>
+                                        </div>
+                                    })
+                                } else {
+                                    None
+                                }
+                            }}
+                        </div>
+                    })
+                } else {
+                    None
+                }}
+
+                {move || {
+                    if supports_repost && decl.content.get() == "内容为转载" {
+                        Some(view! {
+                            <div class="decl-field decl-conditional">
+                                <div class="decl-label"><span>"转载来源"</span><span class="decl-optional">"选填，建议填写"</span></div>
+                                <input
+                                    class="input decl-input"
+                                    type="text"
+                                    placeholder="如：某某媒体 / 原文链接 / 作者名"
+                                    prop:value=move || decl.repost_source.get()
+                                    on:input=move |ev| decl.repost_source.set(event_target_value(&ev))
+                                />
+                            </div>
+                        })
+                    } else {
+                        None
+                    }
+                }}
+
+                {move || {
+                    if supports_shoot && decl.content.get() == "内容为自行拍摄" {
+                        Some(view! {
+                            <div class="decl-conditional">
+                                <div class="decl-subgrid">
+                                    <div class="decl-field">
+                                        <div class="decl-label"><span>"拍摄日期"</span><span class="req">"*"</span></div>
+                                        <input
+                                            class="input decl-input"
+                                            type="date"
+                                            prop:value=move || decl.shoot_date.get()
+                                            on:input=move |ev| decl.shoot_date.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                    <div class="decl-field">
+                                        <div class="decl-label"><span>"拍摄地点"</span><span class="req">"*"</span></div>
+                                        <input
+                                            class="input decl-input"
+                                            type="text"
+                                            placeholder="国家/省/市，如 中国/广东/深圳"
+                                            prop:value=move || decl.shoot_region.get()
+                                            on:input=move |ev| decl.shoot_region.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                </div>
+                                <div class="decl-hint">"选「内容为自行拍摄」需填写拍摄时间与地点，发布页才允许确认。"</div>
+                            </div>
+                        })
+                    } else {
+                        None
+                    }
+                }}
+
+                {if supports_extra {
+                    Some(view! {
+                        <div class="decl-field">
+                            <div class="decl-label"><span>"补充声明（可选）"</span></div>
+                            <select
+                                class="select decl-select decl-extra"
+                                prop:value=move || decl.extra_statement.get()
+                                on:change=move |ev| decl.extra_statement.set(event_target_value(&ev))
+                            >
+                                <option value="">"不添加补充声明"</option>
+                                <For
+                                    each={move || extra_options.clone()}
+                                    key=|o| o.value.clone()
+                                    children={|o| view! { <option value=o.value.clone()>{o.label.clone()}</option> }}
+                                />
+                            </select>
+                        </div>
+                    })
+                } else {
+                    None
+                }}
+
+                <div class="decl-note">{decl_note.clone()}</div>
+            </div>
         </div>
     }
 }
@@ -436,6 +768,7 @@ fn PublishView() -> impl IntoView {
     let acc_tencent = RwSignal::new(String::new());
     let acc_weibo = RwSignal::new(String::new());
     let submitting = RwSignal::new(false);
+    let decls = AllDecls::new();
 
     let pick_video = move |_| {
         spawn_local(async move {
@@ -463,6 +796,46 @@ fn PublishView() -> impl IntoView {
                 Err(e) => show_toast(&ctx, "error", &e),
             }
         });
+    };
+
+    let apply_original = move |_| {
+        let list = ctx.platforms.get_untracked();
+        let n = decls.apply_preset(PresetKind::Original, &list);
+        if n == 0 {
+            show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
+            return;
+        }
+        show_toast(
+            &ctx,
+            "success",
+            "已套用「原创」：视频号开启原创声明（请在卡片中填写原创类型）；其余平台不添加 AI/转载声明",
+        );
+    };
+    let apply_repost = move |_| {
+        let list = ctx.platforms.get_untracked();
+        let n = decls.apply_preset(PresetKind::Repost, &list);
+        if n == 0 {
+            show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
+            return;
+        }
+        show_toast(
+            &ctx,
+            "success",
+            "已套用「转载」：四平台已切换为转载 / 素材来源于网络，视频号保持非原创（可补充转载来源）",
+        );
+    };
+    let apply_ai = move |_| {
+        let list = ctx.platforms.get_untracked();
+        let n = decls.apply_preset(PresetKind::Ai, &list);
+        if n == 0 {
+            show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
+            return;
+        }
+        show_toast(
+            &ctx,
+            "success",
+            "已套用「AI生成」：四平台已如实标注含 AI 生成内容（视频号不声明原创，微博视频类型保持原创）",
+        );
     };
 
     let selected_count = move || {
@@ -539,6 +912,38 @@ fn PublishView() -> impl IntoView {
         let portrait = cover_portrait.get_untracked();
         let landscape = cover_landscape.get_untracked();
 
+        if sel_weibo.get_untracked() && portrait.trim().is_empty() {
+            show_toast(&ctx, "error", "微博：发布视频必须上传封面图，请选择「3:4 竖版封面」");
+            return;
+        }
+        if sel_tencent.get_untracked() {
+            let td = decls.tencent;
+            let c = td.content.get_untracked();
+            if c == "内容为转载" && td.is_original.get_untracked() {
+                show_toast(&ctx, "error", "视频号：视频标注为「内容为转载」时不能同时声明原创");
+                return;
+            }
+            if c == "内容为自行拍摄" {
+                if td.shoot_date.get_untracked().trim().is_empty() {
+                    show_toast(&ctx, "error", "视频号：选择「内容为自行拍摄」时请填写拍摄日期");
+                    return;
+                }
+                let parts = split_region(&td.shoot_region.get_untracked());
+                if parts.is_empty() {
+                    show_toast(&ctx, "error", "视频号：选择「内容为自行拍摄」时请填写拍摄地点（如 中国/广东/深圳）");
+                    return;
+                }
+            }
+            if td.is_original.get_untracked() && td.original_category.get_untracked().trim().is_empty() {
+                show_toast(
+                    &ctx,
+                    "error",
+                    "视频号：开启原创声明时必须填写原创类型（以发布页选项为准，如 生活 / 知识 / 影视）",
+                );
+                return;
+            }
+        }
+
         let mut items: Vec<Value> = Vec::new();
         for (pid, acc_id) in chosen {
             let schedule_for_platform = if schedule_on && pid != "weibo" {
@@ -546,6 +951,12 @@ fn PublishView() -> impl IntoView {
             } else {
                 None
             };
+            let Some(decl) = decls.for_platform(pid) else { continue };
+            let content_decl = decl.content.get_untracked().trim().to_string();
+            if content_decl.is_empty() {
+                show_toast(&ctx, "error", &format!("{}：请选择作品类型/声明", platform_label(pid)));
+                return;
+            }
             let mut item = json!({
                 "platform": pid,
                 "accountId": acc_id,
@@ -553,7 +964,42 @@ fn PublishView() -> impl IntoView {
                 "desc": desc_val,
                 "tags": tag_vec,
                 "schedule": schedule_for_platform,
+                "contentDeclaration": content_decl,
             });
+            if pid == "weibo" {
+                let vt = decl.video_type.get_untracked().trim().to_string();
+                if vt.is_empty() {
+                    show_toast(&ctx, "error", "微博：请选择视频类型（原创 / 二创 / 转载）");
+                    return;
+                }
+                item["videoType"] = json!(vt);
+                let extra = decl.extra_statement.get_untracked().trim().to_string();
+                if !extra.is_empty() {
+                    item["extraStatement"] = json!(extra);
+                }
+            }
+            if pid == "tencent" {
+                let is_orig = decl.is_original.get_untracked();
+                item["isOriginal"] = json!(is_orig);
+                if is_orig {
+                    let cat = decl.original_category.get_untracked().trim().to_string();
+                    if !cat.is_empty() {
+                        item["originalCategory"] = json!(cat);
+                    }
+                }
+                if content_decl == "内容为转载" {
+                    let src = decl.repost_source.get_untracked().trim().to_string();
+                    if !src.is_empty() {
+                        item["repostSource"] = json!(src);
+                    }
+                }
+                if content_decl == "内容为自行拍摄" {
+                    let date = decl.shoot_date.get_untracked().trim().to_string();
+                    let region = split_region(&decl.shoot_region.get_untracked());
+                    item["shootDate"] = json!(date);
+                    item["shootRegion"] = json!(region);
+                }
+            }
             if !portrait.trim().is_empty() {
                 item["coverPortrait"] = json!(portrait.trim());
             }
@@ -602,6 +1048,37 @@ fn PublishView() -> impl IntoView {
                     None
                 }
             }}
+            <section class="card preset-card">
+                <div class="preset-head">
+                    <div>
+                        <div class="card-title preset-title">"作品类型（一键套用四平台）"</div>
+                        <div class="preset-desc">"仿照融媒宝的批量设置：选择原创 / 转载 / AI生成，自动按各平台规则填写右侧声明、标注与视频类型；仍可在对应平台卡片中单独调整。"</div>
+                    </div>
+                </div>
+                <div class="preset-grid">
+                    <button type="button" class="preset-btn preset-original" on:click=apply_original>
+                        <span class="preset-ico">"◎"</span>
+                        <span class="preset-text">
+                            <b>"原创"</b>
+                            <small>"自主创作：不添加 AI/转载声明；视频号开启原创声明（需填原创类型）"</small>
+                        </span>
+                    </button>
+                    <button type="button" class="preset-btn preset-repost" on:click=apply_repost>
+                        <span class="preset-ico">"⇄"</span>
+                        <span class="preset-text">
+                            <b>"转载"</b>
+                            <small>"四平台标记转载 / 素材来源于网络；视频号保持非原创，可填转载来源"</small>
+                        </span>
+                    </button>
+                    <button type="button" class="preset-btn preset-ai" on:click=apply_ai>
+                        <span class="preset-ico">"✦"</span>
+                        <span class="preset-text">
+                            <b>"AI 生成"</b>
+                            <small>"四平台如实标注含 AI 生成内容（视频号不声明原创，微博视频类型保持原创）"</small>
+                        </span>
+                    </button>
+                </div>
+            </section>
             <div class="publish-grid">
                 <div class="col-left">
                     <section class="card">
@@ -685,15 +1162,15 @@ fn PublishView() -> impl IntoView {
                     </section>
 
                     <section class="card">
-                        <div class="card-title">"③ 封面（可选）"</div>
+                        <div class="card-title">"③ 封面（微博必填，其余可选）"</div>
                         <div class="cover-row">
                             <div class="cover-pick">
                                 <div class="cover-pick-body">
-                                    <div class="cover-pick-label">"3:4 竖版封面"</div>
+                                    <div class="cover-pick-label">"3:4 竖版封面（单封面）"</div>
                                     <div class="cover-pick-path">
                                         {move || {
                                             let p = cover_portrait.get();
-                                            if p.is_empty() { "未选择（抖音 / 快手 / 视频号 / 微博）".to_string() } else { file_name(&p) }
+                                            if p.is_empty() { "未选择（微博必填；抖音 / 快手 / 视频号可选）".to_string() } else { file_name(&p) }
                                         }}
                                     </div>
                                 </div>
@@ -717,40 +1194,36 @@ fn PublishView() -> impl IntoView {
 
                 <div class="col-right">
                     <section class="card sticky-card">
-                        <div class="card-title">"④ 选择分发平台与账号"</div>
+                        <div class="card-title">"④ 选择分发平台、账号与作品类型"</div>
                         <div class="platform-list">
-                            <PlatformCard
-                                platform="douyin"
-                                name="抖音"
-                                color="#161823"
-                                note="支持定时 / 双封面 / 合集 / 自主声明"
-                                selected=sel_douyin
-                                account=acc_douyin
+                            <For
+                                each={move || ctx.platforms.get()}
+                                key=|p| p.id.clone()
+                                children={move |p| {
+                                    let pid = p.id.clone();
+                                    let decl = decls.for_platform(&pid).unwrap_or(decls.douyin);
+                                    let selected = match pid.as_str() {
+                                        "douyin" => sel_douyin,
+                                        "kuaishou" => sel_kuaishou,
+                                        "tencent" => sel_tencent,
+                                        _ => sel_weibo,
+                                    };
+                                    let account = match pid.as_str() {
+                                        "douyin" => acc_douyin,
+                                        "kuaishou" => acc_kuaishou,
+                                        "tencent" => acc_tencent,
+                                        _ => acc_weibo,
+                                    };
+                                    view! { <PlatformCard meta=p selected=selected account=account decl=decl /> }
+                                }}
                             />
-                            <PlatformCard
-                                platform="kuaishou"
-                                name="快手"
-                                color="#FF5000"
-                                note="支持定时 / 封面 / 合集"
-                                selected=sel_kuaishou
-                                account=acc_kuaishou
-                            />
-                            <PlatformCard
-                                platform="tencent"
-                                name="视频号"
-                                color="#07C160"
-                                note="支持定时 / 双封面 / 合集 / 短标题"
-                                selected=sel_tencent
-                                account=acc_tencent
-                            />
-                            <PlatformCard
-                                platform="weibo"
-                                name="微博"
-                                color="#E6162D"
-                                note="标题 ≤ 30 字 / 封面 < 5MB / 暂不支持定时"
-                                selected=sel_weibo
-                                account=acc_weibo
-                            />
+                            {move || {
+                                if ctx.platforms.get().is_empty() {
+                                    Some(view! { <div class="empty-inline">"正在加载平台信息…"</div> })
+                                } else {
+                                    None
+                                }
+                            }}
                         </div>
                         <div class="submit-area">
                             {move || {

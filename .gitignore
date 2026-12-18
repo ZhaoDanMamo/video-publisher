@@ -8,3 +8,5 @@ node_modules/
 *.log
 worker/upstream/social-auto-upload/
 src-tauri/gen/
+__pycache__/
+*.pyc

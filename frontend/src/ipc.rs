@@ -36,6 +36,50 @@ fn js_error_message(value: JsValue) -> String {
 // ---------------------------------------------------------------------------
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SelectOption {
+    pub label: String,
+    pub value: String,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetAction {
+    pub content_declaration: String,
+    pub video_type: Option<String>,
+    pub is_original: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarationPresets {
+    pub original: PresetAction,
+    pub repost: PresetAction,
+    pub ai: PresetAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarationMeta {
+    pub label: String,
+    pub options: Vec<SelectOption>,
+    pub default_value: String,
+    pub required: bool,
+    pub supports_video_type: bool,
+    pub video_type_options: Vec<SelectOption>,
+    pub default_video_type: Option<String>,
+    pub supports_original: bool,
+    pub original_categories: Vec<String>,
+    pub supports_extra_statement: bool,
+    pub extra_statement_options: Vec<SelectOption>,
+    pub supports_repost_source: bool,
+    pub supports_shoot_info: bool,
+    pub presets: DeclarationPresets,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlatformInfo {
     pub id: String,
     pub name: String,
@@ -46,9 +90,11 @@ pub struct PlatformInfo {
     pub supports_cover: bool,
     pub supports_dual_cover: bool,
     pub supports_collection: bool,
+    pub cover_required: bool,
     pub login_hint: String,
     pub notes: String,
     pub fields: Vec<String>,
+    pub declaration: DeclarationMeta,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

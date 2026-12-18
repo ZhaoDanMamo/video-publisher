@@ -20,8 +20,16 @@ Copyright (c) 2026
    - patchright / Playwright（Chromium）：Apache-2.0（Chromium 自身许可见其二进制分发）
    - 其余 crates 与 Python 包许可证以各自 Cargo.lock / 安装元数据为准，均通过包管理器直接引用，未修改其源码。
 
-3) 说明
-   - 本项目未使用 Go / MyGo、Vue、Electron、Flask、CloakBrowser、QianFan-Sync 的代码。
+3) QianFan-Sync（仅参考“作品类型 / 声明”自动化交互流程与页面选择器）
+   - 仓库：https://github.com/QianFan-Sync/QianFan-Sync
+   - 许可证：Apache License 2.0
+   - 使用方式：项目 `.cache/research/QianFan-Sync` 中仅作只读参考（不入库、不随本项目分发）。`worker/declaration_patches.py`
+     的抖音/快手/视频号/微博声明与标注自动化思路及页面选择器参考并改写了其 `backend/impl/{kuaishou,channels,weibo}/platform.py`、
+     `backend/impl/platform_meta.py` 中的实现（按 fail-closed 原则重写为补丁子类与辅助函数），其余业务逻辑仍为本项目独立实现。
+   - 本项目未使用其 Vue 前端、后端框架或数据库结构。
+
+4) 说明
+   - 本项目未使用 Go / MyGo、Vue、Electron、Flask、CloakBrowser 的代码。
    - 本项目在未签名状态下仅供本机开发与测试使用。
 
 MIT License

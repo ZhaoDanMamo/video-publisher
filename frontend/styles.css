@@ -1224,9 +1224,256 @@ select {
   background: #4f46e5;
 }
 
+/* ---------------- 作品类型预设 & 平台声明 ---------------- */
+.preset-card {
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, #ffffff 0%, #f7f8ff 100%);
+}
+
+.preset-head {
+  margin-bottom: 12px;
+}
+
+.preset-title {
+  margin-bottom: 4px;
+}
+
+.preset-desc {
+  font-size: 12px;
+  color: #7b8aa3;
+  line-height: 1.6;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.preset-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.08s ease, border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.preset-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+}
+
+.preset-btn:active {
+  transform: translateY(0);
+}
+
+.preset-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  flex: 0 0 30px;
+  color: #fff;
+}
+
+.preset-original {
+  border-color: #bbf7d0;
+  background: #f6fef9;
+}
+
+.preset-original .preset-ico {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+}
+
+.preset-original:hover {
+  border-color: #86efac;
+}
+
+.preset-repost {
+  border-color: #bfdbfe;
+  background: #f6faff;
+}
+
+.preset-repost .preset-ico {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+}
+
+.preset-repost:hover {
+  border-color: #93c5fd;
+}
+
+.preset-ai {
+  border-color: #ddd6fe;
+  background: #faf8ff;
+}
+
+.preset-ai .preset-ico {
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+}
+
+.preset-ai:hover {
+  border-color: #c4b5fd;
+}
+
+.preset-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.preset-text b {
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.preset-text small {
+  font-size: 11px;
+  line-height: 1.5;
+  color: #7b8aa3;
+}
+
+.decl-box {
+  margin-top: 12px;
+  padding: 11px 12px 10px;
+  border-radius: 11px;
+  background: #f8f9ff;
+  border: 1px solid #e7e9fb;
+}
+
+.decl-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #3f3fa8;
+}
+
+.decl-current {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6366f1;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 62%;
+}
+
+.decl-field {
+  margin-bottom: 9px;
+}
+
+.decl-field:last-child {
+  margin-bottom: 0;
+}
+
+.decl-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.decl-label .req {
+  color: #ef4444;
+}
+
+.decl-optional {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: #94a3b8;
+}
+
+.select.decl-select,
+.input.decl-input {
+  padding: 7px 10px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  background-color: #fff;
+}
+
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #e9edf5;
+}
+
+.seg-btn {
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.seg-btn:hover {
+  color: #334155;
+}
+
+.seg-btn.active {
+  background: #fff;
+  color: #4f46e5;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.decl-conditional {
+  margin-top: 8px;
+}
+
+.decl-subgrid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 8px;
+}
+
+.decl-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+.decl-note {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e7f5;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: #8a98ad;
+}
+
 @media (max-width: 1100px) {
   .publish-grid,
   .settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .preset-grid {
     grid-template-columns: 1fr;
   }
 

@@ -26,6 +26,20 @@
 {"platform":"douyin","accountName":"douyin_ab12","headless":true}
 ```
 
+`publish` 请求由 Rust 在 `normalize_declaration` 之后组装，除 `platform`/`accountName`/`videoPath`/`title`/`desc`/`tags`/`schedule`/`cover*`/`collection`/`shortTitle`/`draft` 外，还包含作品类型与声明字段：
+
+| 字段 | 适用平台 | 说明 |
+|---|---|---|
+| `contentDeclaration` | 全部 | 抖音=自主声明；快手=作者声明；视频号=视频标注；微博=内容声明（默认值已由 Rust 填充） |
+| `videoType` | 微博 | `原创` / `二创` / `转载` |
+| `isOriginal` | 视频号 | 是否开启原创声明（bool，默认 false） |
+| `originalCategory` | 视频号 | 原创类型（`isOriginal=true` 时必有） |
+| `repostSource` | 视频号 | 转载来源（仅视频标注=内容为转载时） |
+| `shootDate` / `shootRegion` | 视频号 | 拍摄日期 `YYYY-MM-DD` / 拍摄地点数组 `[国家, 省, 市]`（仅视频标注=内容为自行拍摄时） |
+| `extraStatement` | 微博 | 可选补充声明 |
+
+`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。
+
 ## 事件（stdout 每行一个 JSON）
 
 | 事件 | 字段 | 说明 |

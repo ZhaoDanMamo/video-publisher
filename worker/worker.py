@@ -177,15 +177,30 @@ async def _fake_publish(req: dict[str, Any]) -> None:
         emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
         return
     steps = [
-        (15, "启动浏览器（演练）"),
-        (40, "上传视频文件（演练）"),
-        (70, "填写标题、简介与话题（演练）"),
-        (90, "校验发布参数（演练）"),
+        (12, "应用作品类型与声明（演练）"),
+        (30, "启动浏览器（演练）"),
+        (55, "上传视频文件（演练）"),
+        (78, "填写标题、简介与话题（演练）"),
+        (92, "校验发布参数（演练）"),
     ]
     for progress, message in steps:
         await asyncio.sleep(0.35)
         emit_progress(progress, message)
     await asyncio.sleep(0.35)
+    declaration = {
+        key: req.get(key)
+        for key in (
+            "contentDeclaration",
+            "videoType",
+            "isOriginal",
+            "originalCategory",
+            "repostSource",
+            "shootDate",
+            "shootRegion",
+            "extraStatement",
+        )
+        if req.get(key) not in (None, "")
+    }
     emit_result(
         True,
         "发布成功（演练模式，未提交到真实平台）",
@@ -194,6 +209,7 @@ async def _fake_publish(req: dict[str, Any]) -> None:
             "platform": platform,
             "account": account_name,
             "title": title,
+            "declaration": declaration,
             "submittedAt": now_iso(),
         },
     )
@@ -348,6 +364,22 @@ async def _real_publish(req: dict[str, Any]) -> None:
         value = req.get(key)
         return Path(str(value)) if value else None
 
+    # 作品类型 / 声明字段（Rust 端 normalize_declaration 已校验并填充默认值）
+    content_decl = str(req.get("contentDeclaration") or "").strip()
+    video_type = str(req.get("videoType") or "原创").strip()
+    is_original = bool(req.get("isOriginal", False))
+    original_category = str(req.get("originalCategory") or "").strip() or None
+    repost_source = str(req.get("repostSource") or "").strip()
+    shoot_date = str(req.get("shootDate") or "").strip()
+    shoot_region = [str(x).strip() for x in (req.get("shootRegion") or []) if str(x).strip()]
+    extra_statement = str(req.get("extraStatement") or "").strip()
+    decl_summary = content_decl or "(默认)"
+    if platform == "weibo":
+        decl_summary = f"{video_type} / {decl_summary}" + (f" / {extra_statement}" if extra_statement else "")
+    elif platform == "tencent" and is_original:
+        decl_summary += f" / 原创声明({original_category or '未指定类型'})"
+    emit_status(f"作品类型与声明：{decl_summary}")
+
     emit_progress(10, "启动浏览器")
     if platform == "douyin":
         from sau_commands.douyin import DouyinVideoUploadRequest, upload_video
@@ -371,81 +403,100 @@ async def _real_publish(req: dict[str, Any]) -> None:
             publish_strategy=strategy,
             debug=False,
             headless=headless,
-            declaration=req.get("declaration") or None,
+            # 上游在上传流程中若 declaration 为空会强制选「内容由AI生成」，因此必须显式传入用户选择
+            declaration=content_decl or "无需添加自主声明",
             collection_name=req.get("collection") or None,
         )
         emit_progress(40, f"正在上传视频到{label}")
         await upload_video(request)
     elif platform == "kuaishou":
-        from sau_commands.kuaishou import KuaishouVideoUploadRequest, upload_kuaishou_video
+        from declaration_patches import PatchedKSVideo
         from uploader.ks_uploader.main import (
             KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE,
             KUAISHOU_PUBLISH_STRATEGY_SCHEDULED,
+            ks_setup,
         )
 
-        _patch_account_resolver("kuaishou")
         strategy = KUAISHOU_PUBLISH_STRATEGY_SCHEDULED if schedule else KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE
-        request = KuaishouVideoUploadRequest(
-            account_name=account_name,
-            video_file=video_path,
+        if not await ks_setup(str(cookie_file), handle=False):
+            raise RuntimeError("快手登录态已失效，请先在账号管理重新扫码登录")
+        app = PatchedKSVideo(
             title=title,
-            description=description,
+            file_path=str(video_path),
+            desc=description,
             tags=tags,
             publish_date=schedule,
-            thumbnail_file=_opt_path("cover") or _opt_path("coverPortrait"),
+            account_file=str(cookie_file),
+            thumbnail_path=str(_opt_path("cover") or _opt_path("coverPortrait")) if (_opt_path("cover") or _opt_path("coverPortrait")) else None,
             publish_strategy=strategy,
             debug=False,
             headless=headless,
             collection_name=req.get("collection") or None,
+            author_declaration=content_decl or "内容无需添加声明",
         )
         emit_progress(40, f"正在上传视频到{label}")
-        await upload_kuaishou_video(request)
+        await app.main()
     elif platform == "tencent":
-        from sau_commands.tencent import TencentVideoUploadRequest, upload_tencent_video
+        from declaration_patches import PatchedTencentVideo
         from uploader.tencent_uploader.main import (
             TENCENT_PUBLISH_STRATEGY_IMMEDIATE,
             TENCENT_PUBLISH_STRATEGY_SCHEDULED,
+            tencent_setup,
         )
 
-        _patch_account_resolver("tencent")
         strategy = TENCENT_PUBLISH_STRATEGY_SCHEDULED if schedule else TENCENT_PUBLISH_STRATEGY_IMMEDIATE
-        request = TencentVideoUploadRequest(
-            account_name=account_name,
-            video_file=video_path,
+        if not await tencent_setup(str(cookie_file), handle=False):
+            raise RuntimeError("视频号登录态已失效，请先在账号管理重新扫码登录")
+        app = PatchedTencentVideo(
             title=title,
-            description=description,
+            file_path=str(video_path),
             tags=tags,
             publish_date=schedule,
-            thumbnail_file=_opt_path("cover"),
-            thumbnail_landscape_file=_opt_path("coverLandscape"),
-            thumbnail_portrait_file=_opt_path("coverPortrait"),
-            short_title=req.get("shortTitle") or None,
-            category=req.get("category") or None,
+            account_file=str(cookie_file),
+            category=None,
             is_draft=bool(req.get("draft", False)),
+            desc=description,
+            thumbnail_path=str(_opt_path("cover")) if _opt_path("cover") else None,
+            thumbnail_landscape_path=str(_opt_path("coverLandscape")) if _opt_path("coverLandscape") else None,
+            thumbnail_portrait_path=str(_opt_path("coverPortrait") or _opt_path("cover"))
+            if (_opt_path("coverPortrait") or _opt_path("cover"))
+            else None,
+            short_title=req.get("shortTitle") or None,
             publish_strategy=strategy,
             debug=False,
             headless=headless,
             collection_name=req.get("collection") or None,
+            mark_tag=content_decl or "无需标注",
+            is_original=is_original,
+            original_category=original_category,
+            repost_source=repost_source or None,
+            shoot_date=shoot_date or None,
+            shoot_region=shoot_region or None,
         )
         emit_progress(40, f"正在上传视频到{label}")
-        await upload_tencent_video(request)
+        await app.main()
     elif platform == "weibo":
-        from sau_commands.weibo import WeiboVideoUploadRequest, upload_weibo_video
+        from declaration_patches import PatchedWeiBoVideo
 
-        _patch_account_resolver("weibo")
-        request = WeiboVideoUploadRequest(
-            account_name=account_name,
-            video_file=video_path,
+        cover = _opt_path("cover") or _opt_path("coverPortrait")
+        if cover is None:
+            raise RuntimeError("微博发布视频必须提供封面图（cover 或 coverPortrait）")
+        app = PatchedWeiBoVideo(
             title=title,
-            description=description,
+            file_path=str(video_path),
             tags=tags,
-            thumbnail_file=_opt_path("cover") or _opt_path("coverPortrait"),
+            account_file=str(cookie_file),
+            desc=description,
+            thumbnail_path=str(cover),
             collection_name=req.get("collection") or None,
             debug=False,
             headless=headless,
+            video_type=video_type or "原创",
+            content_statement=content_decl or "内容无需标注",
+            extra_statement=extra_statement,
         )
         emit_progress(40, f"正在上传视频到{label}")
-        await upload_weibo_video(request)
+        await app.main()
     else:
         raise ValueError(f"Unsupported platform: {platform}")
 
@@ -458,6 +509,16 @@ async def _real_publish(req: dict[str, Any]) -> None:
             "platform": platform,
             "account": account_name,
             "title": title,
+            "declaration": {
+                "contentDeclaration": content_decl,
+                "videoType": video_type if platform == "weibo" else None,
+                "isOriginal": is_original if platform == "tencent" else None,
+                "originalCategory": original_category,
+                "repostSource": repost_source or None,
+                "shootDate": shoot_date or None,
+                "shootRegion": shoot_region or None,
+                "extraStatement": extra_statement or None,
+            },
             "submittedAt": now_iso(),
         },
     )

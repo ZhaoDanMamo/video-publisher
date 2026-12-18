@@ -16,7 +16,7 @@
 | MCP | 官方 `rmcp` 3.16（stdio；8 个工具） |
 | 自动化 | Python 3.12 worker + patchright Chromium（无界面、无 HTTP 端口）+ `social-auto-upload` 主线（固定 commit `ea11309`） |
 
-明确**不使用**：Go / MyGo、Vue、Flask、Node 运行时、Electron、QianFan-Sync 代码库、CloakBrowser。
+明确**不使用**：Go / MyGo、Vue、Flask、Node 运行时、Electron、CloakBrowser。作品类型/声明的自动化交互流程参考并重写了 QianFan-Sync（Apache-2.0）中的部分页面选择器思路，详见 `NOTICE`。
 
 ## 项目隔离（全部只在新项目目录内）
 
@@ -49,17 +49,17 @@ source scripts/env.sh
 ## 当前已实现
 
 - **账号管理**：四平台账号列表；扫码登录（二维码实时展示，支持取消）；登录态检测；删除；Cookie 加密入库、明文不落盘。
-- **发布中心**：选择视频/封面；标题、简介、话题、定时；四平台独立勾选与账号选择；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、微博封面 <5MB、定时格式）；一键提交多平台任务。
+- **发布中心**：选择视频/封面；标题、简介、话题、定时；四平台独立勾选与账号选择；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台卡片内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
 - **任务中心**：顺序任务队列；worker 进度/消息实时更新；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
 - **设置**：演练模式 / 真实模式切换；无头浏览器开关；历史条数；Worker 自检；本机信息；MCP 配置片段。
 - **MCP（stdio）**：`platform_list`、`account_list`、`account_check`、`video_publish`（支持 `wait`）、`task_list`、`task_get`、`task_cancel`、`publish_history`。
-- **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`；上游 `print`/日志重定向到 stderr 避免污染协议。
+- **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度，并在结果中回显作品类型与声明）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`，并通过 `worker/declaration_patches.py` 以子类补丁方式补齐声明自动化：抖音直传 `declaration`（不再隐式默认 AI）；快手补作者声明；视频号补视频标注 + 原创声明 + 转载来源/拍摄信息；微博补视频类型与新旧版内容声明；上游 `print`/日志重定向到 stderr 避免污染协议。
 - **真实模式登录页冒烟（未扫码）**：在本机 headless patchright 下，四平台 worker 均已成功打开登录页并产出 `qr` 事件（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）。说明 patchright Chromium、上游登录页导航与二维码提取链路可用；扫码完成登录与发布仍需真实账号验收。
 - **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 55MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
 
 ## 尚未完成 / 已知限制
 
-- **未实发**：没有测试账号，真实平台的登录完成、校验、发布、定时、抖音短信验证等尚未验证；真实模式 worker 已写好适配，登录页二维码已在四平台验证，发布链路需实发调校。验收清单见 `docs/ACCEPTANCE.md`。
+- **未实发**：没有测试账号，真实平台的登录完成、校验、发布、定时、抖音短信验证等尚未验证；真实模式 worker 已写好适配，登录页二维码已在四平台验证，发布链路需实发调校。其中**四平台作品类型/声明自动化**（抖音自主声明不默认 AI、快手作者声明、视频号原创声明 + 视频标注及转载/自行拍摄弹窗、微博视频类型与新旧版内容声明）按上游与 QianFan-Sync 选择器实现，但尚未在真实账号上逐项确认页面 DOM/选项文案，首次实发时需重点核对。验收清单见 `docs/ACCEPTANCE.md`。
 - **上游路径适配注意**：`social-auto-upload` 的 `conf.BASE_DIR` 必须是上游仓库根（用于加载 `utils/stealth.min.js` 等静态资源），因此 `worker/worker.py` 会把 `sau_commands.<platform>.resolve_account_file` 重写到应用数据目录的 Cookie 文件；抖音短信验证码则通过发布期间桥接 `verify_code.txt` 到上游根目录实现（桌面端输入验证码的 UI 尚未实现）。
 - **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。
 - **草稿/素材库**：后端已有 `drafts` 表与 `draft_list/draft_save/draft_delete` 命令，前端页面尚未做；视频素材按本地路径引用，不做复制。
@@ -103,8 +103,8 @@ scripts/test.sh
 ```
 
 包含：
-- `cargo test -p video-publisher --lib`：9 个测试（平台定义、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→校验→发布→历史→删除）。
-- 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`、`account_list`、参数错误处理、`task_list`、`publish_history`。
+- `cargo test -p video-publisher --lib`：11 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除）。
+- 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`（含四平台 `declaration` 选项与原创/转载/AI 预设、视频号原创能力、微博封面必填）、`account_list`、参数错误处理、`task_list`、`publish_history`。
 
 单独运行 worker 演练冒烟：
 
@@ -164,6 +164,7 @@ video-publisher/
 │  └─ Trunk.toml / index.html
 ├─ worker/
 │  ├─ worker.py                 # JSON Lines 自动化 worker（fake + 真实适配）
+│  ├─ declaration_patches.py    # 四平台作品类型/声明自动化的子类补丁
 │  ├─ protocol.md               # Rust ↔ Python 协议
 │  └─ upstream/UPSTREAM_COMMIT  # 上游固定 commit
 ├─ scripts/
