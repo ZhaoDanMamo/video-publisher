@@ -37,8 +37,9 @@ pub struct McpPublishItem {
     pub platform: String,
     /// 账号 ID（来自 account_list）
     pub account_id: String,
-    /// 标题（微博/抖音最多 30 字）
-    pub title: String,
+    /// 标题（选填；微博/抖音最多 30 字）
+    #[serde(default)]
+    pub title: Option<String>,
     /// 简介/正文
     #[serde(default)]
     pub desc: Option<String>,
@@ -154,7 +155,7 @@ impl McpServer {
                 .map(|i| PublishItem {
                     platform: i.platform,
                     account_id: i.account_id,
-                    title: i.title,
+                    title: i.title.unwrap_or_default(),
                     desc: i.desc.unwrap_or_default(),
                     tags: i.tags.unwrap_or_default(),
                     schedule: i.schedule,

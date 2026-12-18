@@ -53,13 +53,14 @@ source scripts/env.sh
   - 未登录 / 登录失效：直接打开平台官方登录页（抖音创作者中心、快手 passport 扫码页、视频号助手登录页、微博 passport 扫码页），二维码就是平台真实页面，用户直接在右侧内嵌网页里扫码；
   - 已登录：直接打开平台创作者中心 / 作品管理页（抖音 `creator-micro/content/manage`、快手 `article/manage/video`、视频号 `platform/post/list`、微博首页），页面本身即展示真实头像/昵称与作品资产，可直接在平台网页里撤销 / 删除作品；
   - 每个账号使用独立的 `WKWebsiteDataStore`（`profile_identifier`），互不串号；打开已有账号时把数据库里加密的 Playwright `storage_state`（Cookie + localStorage）通过原生 `WKHTTPCookieStore` 注入（保留 `.douyin.com` 等域 Cookie 的前导点）并等待写入完成后导航；检测到登录成功后把 WKWebView 最新 Cookie/localStorage 反向写回同一 `storage_state` 格式并重新 AES-256-GCM 加密入库，供 Python worker 发布、检测与作品管理复用；新账号扫码成功后才落库；
-  - 支持「+ 扫码添加」多账号、账号切换、检测登录态、删除账号（同时清理内嵌浏览器数据档案与 Chromium 持久化档案）。Cookie 明文不落盘。
-- **作品资产 / 撤销发布**：账号矩阵右侧直接进入平台官方作品管理页进行查看与撤销/删除；独立「作品资产」页则复用账号持久化浏览器档案与 `worker/works.py` 读取抖音 / 快手 / 视频号作品列表（标题、发布时间、平台状态、作品 ID），支持单条作品二次确认后撤销/删除并自动重新拉取列表确认移除；微博在独立作品资产页暂未适配并给出提示。
-- **发布中心**：选择视频/封面；**视频预览与自动封面**——选好视频后内嵌播放器直接播放本地视频并显示时长/分辨率/帧率，Rust 调用 `worker/video_frames.py`（OpenCV）自动抓取 6 张候选帧并生成 3:4 竖版与 4:3 横版裁剪封面，默认选中首帧作为首图/封面；**仿融媒宝发布设置面板**——右侧为发布平台图标栏（勾选/切换平台）+ 当前平台专属设置面板（发布账号、封面预览与「视频中截取 / 上传封面」、平台独立标题与字数计数、独立视频简介与字数计数、按平台真实字段的作品类型与声明），未填平台独立标题/简介时回退使用左侧视频默认标题/简介；左侧为视频预览、默认标题/简介、话题标签 chips（最多 9 个）与定时发布。标题、简介、话题、定时；四平台独立勾选与账号选择；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台设置内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB，缺失时后端自动抓取视频首帧兜底**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
+  - **每个平台只保留 1 个账号**：平台未登录时左侧显示「扫码登录」，扫码成功后才落库；已有账号不再显示新增入口，登录失效时点击账号在右侧页面重新扫码会更新同一个账号，不会新增重复账号；支持检测登录态、删除账号（同时清理内嵌浏览器数据档案与 Chromium 持久化档案）。Cookie 明文不落盘。
+  - 窗口默认尺寸提升为 1400×880（最小 1120×720），账号矩阵左侧平台/账号栏缩窄为 196px 并只保留图标、平台名、连接数量与账号名/状态；右侧浏览器工具栏改为紧凑图标按钮并确保地址栏、状态徽标、工具按钮不溢出。
+- **作品资产 / 撤销发布**：账号矩阵右侧直接进入平台官方作品管理页进行查看与撤销/删除；独立「作品资产」页则复用账号持久化浏览器档案与 `worker/works.py` 读取抖音 / 快手 / 视频号作品列表（**作品封面缩略图**、标题、发布时间、平台状态、作品 ID；无标题作品靠封面区分），自动使用该平台唯一账号（无需选择账号），支持单条作品二次确认后撤销/删除并自动重新拉取列表确认移除；微博在独立作品资产页暂未适配并给出提示。封面地址由平台列表 JSON 自动提取（抖音 `video.cover.url_list`、快手 `coverUrls`、视频号 `objectDesc.media[].coverUrl`），加载失败时显示占位图。
+- **发布中心**：选择视频/封面；**视频预览与自动封面**——选好视频后内嵌播放器直接播放本地视频并显示时长/分辨率/帧率，Rust 调用 `worker/video_frames.py`（OpenCV）自动抓取 6 张候选帧并生成 3:4 竖版与 4:3 横版裁剪封面，默认选中首帧作为首图/封面；**仿融媒宝发布设置面板**——右侧为发布平台图标栏（勾选/切换平台）+ 当前平台专属设置面板（**发布账号直接显示该平台默认账号，不再提供下拉选择**、封面预览与「视频中截取 / 上传封面」、平台独立标题与字数计数、独立视频简介与字数计数、按平台真实字段的作品类型与声明），未填平台独立标题/简介时回退使用左侧视频默认标题/简介；左侧为视频预览、默认标题/简介、话题标签 chips（最多 9 个）与定时发布。**视频标题改为选填**（融媒宝一致，抖音/微博仅在非空时校验 ≤30 字；各平台独立标题仍可覆盖）；四平台独立勾选，各平台发布账号自动匹配唯一账号；**作品类型与声明**——顶部提供“原创 / 转载 / AI 生成”一键套用四平台，每个平台设置内可继续单独调整（抖音自主声明、快手作者声明、视频号视频标注 + 原创声明/原创类型/转载来源/拍摄时间地点、微博视频类型 + 内容声明 + 补充声明）；校验（标题选填、非空时抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、**微博封面必填且 < 5MB，缺失时后端自动抓取视频首帧兜底**、定时格式、声明选项合法性、视频号转载与原创冲突、自行拍摄时间地点必填）；一键提交多平台任务。
 - **任务中心**：顺序任务队列；worker 进度/消息实时更新（**平滑进度**：worker 定时小步推进 + 上游日志阶段映射，前端 600ms 刷新并使用线性 CSS 过渡）；**平台状态回显**——发布完成后按平台页面显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标与消息，审核中任务可点击「刷新状态」回查抖音/快手/视频号作品管理页（微博暂不支持自动回查）；**抖音短信二次验证弹窗**（任务需要验证码时全局弹出输入框，提交后自动继续当前任务，也支持手动写入 `verify_code.txt` 兜底）；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
 - **设置**：演练模式 / 真实模式切换；无头浏览器开关；历史条数；Worker 自检；本机信息；MCP 配置片段。
 - **MCP（stdio）**：`platform_list`、`account_list`、`account_check`、`video_publish`（支持 `wait`）、`task_list`、`task_get`、`task_cancel`、`publish_history`。
-- **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度，并在结果中回显作品类型与声明）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`，并通过 `worker/declaration_patches.py` 以子类补丁方式补齐声明自动化：抖音直传 `declaration`（不再隐式默认 AI）；快手补作者声明；视频号补视频标注 + 原创声明 + 转载来源/拍摄信息；微博补视频类型与新旧版内容声明；上游 `print`/日志重定向到 stderr 避免污染协议。`progress.py` 负责平滑进度（阶段上限 + 日志映射）；`publish_status.py` 负责发布后平台状态回显与任务状态回查。
+- **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度，并在结果中回显作品类型与声明）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`，并通过 `worker/declaration_patches.py` 以子类补丁方式补齐声明自动化；同时通过 `allow_empty_title_on` 让上游原先的“标题必填”校验允许空标题（产品侧标题选填，空标题时不会写入占位文案）：抖音直传 `declaration`（不再隐式默认 AI）；快手补作者声明；视频号补视频标注 + 原创声明 + 转载来源/拍摄信息；微博补视频类型与新旧版内容声明；上游 `print`/日志重定向到 stderr 避免污染协议。`progress.py` 负责平滑进度（阶段上限 + 日志映射）；`publish_status.py` 负责发布后平台状态回显与任务状态回查。
 - **账号持久化浏览器档案**：`worker/browser_profiles.py` 在导入上游模块前包装 `patchright.async_api.async_playwright`，把每次 `chromium.launch() + browser.new_context(storage_state=...)` 透明替换为 `launch_persistent_context(user_data_dir=<数据目录>/browser_profiles/<platform>_<accountId>)`；扫码登录与发布共用同一档案，`storage_state` 只用于补齐档案中缺失的 Cookie / localStorage，不覆盖档案中更新的状态，降低发布时被判定为新设备而触发短信验证的概率。删除账号时同步删除档案目录。
 - **视频分析 / 自动封面**：`worker/video_frames.py` 使用项目 `.venv` 内置 OpenCV（不依赖 ffmpeg/ffprobe、不联网），按视频时长均匀抓取候选帧并保存裁剪好的 3:4 / 4:3 JPEG 到 `<数据目录>/derived_covers/v_<hash>/`；前端通过 Tauri asset 协议（`protocol-asset` + 运行时 `allow_file` 授权）播放本地视频与预览封面。
 - **抖音短信验证码交互**：`worker/douyin_sms.py` 接管上游 `_read_verify_code`：优先实时消费 `<数据目录>/verify_code.txt`（由桌面端弹窗通过 Rust 命令写入），否则兼容上游目录文件；等待时上报 `sms_required` 事件，桌面端任意页面都会弹出输入框，提交后任务自动继续，无需重启或重建任务。
@@ -77,7 +78,7 @@ source scripts/env.sh
 - **真实模式下 `.app` 直接双击**：Tauri 应用无终端，worker stderr 日志不会显示；调试真实模式建议用 `scripts/run.sh` 从终端启动。
 - **视频分析 / 自动封面**：`worker/video_frames.py` 基于项目 `.venv` 的 OpenCV 解码（不依赖 ffmpeg/ffprobe）；若遇到无法解码的编码/损坏文件会提示自动抓取失败，此时仍可手动上传本地封面图。`<数据目录>/derived_covers/` 为封面缓存目录，可随时清理。
 - **视频时长/封面 / 进度 / 状态**：发布进度采用阶段化平滑推进（非真实上传字节百分比）；平台审核状态为管理页文本探测与作品管理页回查。
-- **作品资产与撤销发布**：账号矩阵右侧直接使用平台官方作品管理页（撤销/删除即平台原生交互）；独立「作品资产」页的 `worker/works.py` 复用账号持久化浏览器档案打开作品管理页读取作品列表，并支持按作品标题定位卡片 → 删除菜单/复选 → 确认弹窗 → 重新拉取列表确认移除。各平台管理页 DOM 与文案可能改版，独立作品页自动化尚未在真实账号实发验证，失败时会返回明确提示而不会盲目重复删除；微博在独立作品资产页暂未适配。
+- **作品资产与撤销发布**：账号矩阵右侧直接使用平台官方作品管理页（撤销/删除即平台原生交互）；独立「作品资产」页的 `worker/works.py` 复用账号持久化浏览器档案打开作品管理页读取作品列表（含封面缩略图地址；页面直接加载平台 CDN 封面并带 `referrerpolicy=no-referrer`），并支持按作品标题定位卡片 → 删除菜单/复选 → 确认弹窗 → 重新拉取列表确认移除。各平台管理页 DOM 与文案可能改版，独立作品页自动化尚未在真实账号实发验证，失败时会返回明确提示而不会盲目重复删除；微博在独立作品资产页暂未适配。
 - **本地视频预览**：通过 Tauri asset 协议加载选中的本地视频文件（仅在选中时授权该文件路径），不需要本地 HTTP 服务；如遇极端编码 WebView 无法播放但视频仍可上传。
 - **MCP** 只提供 stdio；可选的本机 HTTP 模式未实现；MCP 的 `video_publish` 走与桌面端完全相同的发布链路，但账号登录扫码只能在桌面端完成。
 - **Windows** 打包与 Windows 运行时未做（架构保持跨平台：Rust 核心与 Python worker 不依赖 macOS 专有接口，仅 Keychain/路径/进程清理有平台分支）。
@@ -118,7 +119,7 @@ scripts/test.sh
 
 包含：
 - `cargo test -p video-publisher --lib`：21 个测试（平台定义、声明元数据自洽与默认/校验、数据库 CRUD、旧库 `awaiting_input` 列迁移、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→声明合法性校验→发布与声明回显→微博封面必填→历史→删除账号并清理持久化档案；短信验证码提交与校验；平台状态刷新前置校验；作品资产读取/删除前置校验；视频分析抓帧与微博缺失封面自动抓取首帧；`spawn_task` 在无 Tokio 运行时上下文中返回错误而非 panic 的回归测试；内嵌浏览器 4 组测试：账号档案 UUID 稳定隔离、四平台登录态判定、storage_state Cookie 转换/SameSite 规范化/localStorage 注入脚本、按账号状态选择平台入口 URL）。
-- 运行 `scripts/worker_smoke.py`：不访问外网地验证 `browser_profiles.py`（持久化档案复用、Cookie/localStorage 种子补齐且不覆盖已更新状态）、`douyin_sms.py`、`progress.py`、`publish_status.py`（按标题定位「审核中 / 已发布」状态扫描）、`works.py`（作品列表解析与卡片/触发器/可见文本查找 helper）。
+- 运行 `scripts/worker_smoke.py`：不访问外网地验证 `browser_profiles.py`（持久化档案复用、Cookie/localStorage 种子补齐且不覆盖已更新状态）、`douyin_sms.py`、`progress.py`、`publish_status.py`（按标题定位「审核中 / 已发布」状态扫描）、`works.py`（作品列表解析、封面 URL 提取与卡片/触发器/可见文本查找 helper）、`allow_empty_title_on` 标题选填补丁。
 - 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`（含四平台 `declaration` 选项与原创/转载/AI 预设、视频号原创能力、微博封面必填）、`account_list`、参数错误处理、`task_list`、`publish_history`。
 
 单独运行 worker 演练冒烟：
@@ -132,7 +133,7 @@ printf '{"platform":"douyin","accountName":"demo"}' | python worker/worker.py lo
 ### 真实模式
 
 在「设置」中关闭演练模式后：
-- 账号矩阵 → 内嵌浏览器扫码登录：点击平台/「+ 扫码添加」，右侧子 WKWebView 直接打开平台官方登录页，用手机扫码即可；检测到登录成功后，Rust 读取 WKWebView 最新 Cookie + localStorage，按 Playwright `storage_state` 格式 AES-256-GCM 加密入库（首次同步前明文只存在于内存与 WebKit 私有数据存储）。
+- 账号矩阵 → 内嵌浏览器扫码登录：无账号的平台左侧显示「扫码登录」，右侧子 WKWebView 直接打开平台官方登录页，用手机扫码即可；每个平台只保留 1 个账号；检测到登录成功后，Rust 读取 WKWebView 最新 Cookie + localStorage，按 Playwright `storage_state` 格式 AES-256-GCM 加密入库（首次同步前明文只存在于内存与 WebKit 私有数据存储）。
 - 已有账号点击平台：Rust 解密账号的 `storage_state`，通过原生 `WKHTTPCookieStore` 注入账号独立的 `WKWebsiteDataStore` 后导航到平台作品管理页；可直接在真实平台页面查看账号信息、作品并撤销/删除作品。离开页面或切换账号时会把最新登录态静默同步回数据库。
 - 校验/发布：Rust 临时解密 Cookie 到 0600 文件，运行 worker 调用上游 `check`/`upload_video`，结束后重新加密并删除明文。检测/发布使用账号持久化 Chromium 档案（`<数据目录>/browser_profiles/<platform>_<accountId>`），首次运行会从内嵌浏览器写入的 `storage_state` 补齐 Cookie/localStorage；内嵌浏览器重新扫码成功后会自动清理旧 Chromium 档案以确保导入最新登录态。若发布仍触发抖音短信验证，桌面端会弹出验证码输入框，提交后任务自动继续。
 - MCP 触发需要短信验证的任务时，`task_get` 的 `awaitingInput` 会显示 `sms_code`；可打开桌面端弹窗输入，或手动写入 `<数据目录>/verify_code.txt` 兜底。

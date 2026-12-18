@@ -743,6 +743,13 @@ select {
   margin-bottom: 0;
 }
 
+.field-label .optional {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-4);
+}
+
 .field-label {
   display: flex;
   align-items: center;
@@ -1875,8 +1882,8 @@ select {
 
 .matrix-workspace {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 14px;
   flex: 1;
   min-height: 0;
   align-items: stretch;
@@ -1885,14 +1892,18 @@ select {
 .matrix-side {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 12px;
+  gap: 10px;
+  padding: 14px 10px;
   overflow: hidden;
   min-height: 0;
 }
 
 .matrix-side-head {
-  padding: 0 4px;
+  padding: 0 2px;
+}
+
+.matrix-side-head .card-title {
+  font-size: 14px;
 }
 
 .matrix-platform-list {
@@ -1904,10 +1915,10 @@ select {
 .matrix-platform {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 13px;
+  padding: 7px 8px;
+  border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
@@ -1927,11 +1938,11 @@ select {
 }
 
 .matrix-platform .platform-mark {
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
-  border-radius: 10px;
-  font-size: 13px;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 9px;
+  font-size: 12px;
 }
 
 .matrix-platform-text {
@@ -1943,20 +1954,18 @@ select {
 }
 
 .matrix-platform-text b {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ink);
 }
 
 .matrix-platform-text small {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--ink-4);
 }
 
 .matrix-platform-arrow {
-  color: var(--ink-4);
-  font-size: 18px;
-  line-height: 1;
+  display: none;
 }
 
 .matrix-accounts {
@@ -2011,10 +2020,10 @@ select {
 .matrix-account {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   width: 100%;
-  padding: 7px 8px;
-  border-radius: 11px;
+  padding: 6px 7px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
@@ -2043,11 +2052,11 @@ select {
 }
 
 .account-avatar.small {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  border-radius: 9px;
-  font-size: 11.5px;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 8px;
+  font-size: 10.5px;
 }
 
 .account-avatar.small.pending {
@@ -2079,14 +2088,14 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink);
 }
 
 .matrix-account-text .badge {
-  padding: 1px 6px;
-  font-size: 9.5px;
+  padding: 1px 5px;
+  font-size: 9px;
   line-height: 1.4;
 }
 
@@ -2104,6 +2113,7 @@ select {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   border-radius: var(--radius-xl);
 }
 
@@ -2112,9 +2122,10 @@ select {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 52px;
-  padding: 9px 12px;
+  gap: 6px;
+  min-height: 48px;
+  min-width: 0;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(248, 250, 252, 0.82));
 }
@@ -2122,16 +2133,16 @@ select {
 .browser-nav {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   flex: 0 0 auto;
 }
 
 .browser-nav-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-3);
@@ -2140,8 +2151,8 @@ select {
 }
 
 .browser-nav-btn .svg-icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .browser-nav-btn:hover {
@@ -2155,19 +2166,20 @@ select {
 }
 
 .browser-address {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 6px 0 11px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 5px 0 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.92);
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-3);
+  overflow: hidden;
 }
 
 .browser-address > .svg-icon {
@@ -2235,10 +2247,12 @@ select {
 .browser-tool-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.86);
   color: var(--ink-2);
@@ -2246,12 +2260,13 @@ select {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  flex: 0 0 auto;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .browser-tool-btn .svg-icon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .browser-tool-btn:hover:not(:disabled) {
@@ -2315,7 +2330,8 @@ select {
   position: relative;
   flex: 1;
   min-height: 260px;
-  margin: 8px 10px 10px;
+  min-width: 0;
+  margin: 6px 8px 8px;
   border-radius: 14px;
   border: 1px solid var(--line);
   background:
@@ -2433,11 +2449,95 @@ select {
   min-width: 240px;
 }
 
-.asset-account-select {
-  max-width: 280px;
-  padding: 8px 30px 8px 11px;
-  font-size: 12.5px;
+.asset-account-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 320px;
+  min-height: 36px;
+  padding: 6px 10px;
   border-radius: 11px;
+  border: 1px solid var(--line);
+  background: rgba(248, 250, 252, 0.82);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.account-avatar.tiny {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: 7px;
+  font-size: 10px;
+}
+
+.asset-account-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.asset-account-chip .badge {
+  padding: 1px 6px;
+  font-size: 9.5px;
+  flex: 0 0 auto;
+}
+
+.asset-account-empty {
+  font-size: 11.5px;
+  color: #b45309;
+  line-height: 1.4;
+}
+
+.account-display {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.82), rgba(255, 255, 255, 0.72));
+}
+
+.account-display .account-avatar.small {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+  border-radius: 9px;
+}
+
+.account-display-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.account-display-main b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.account-display-main .badge {
+  padding: 1px 6px;
+  font-size: 9.5px;
+}
+
+.account-display-empty {
+  font-size: 12px;
+  color: #b45309;
+  line-height: 1.45;
 }
 
 .asset-hint {
@@ -2508,12 +2608,64 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 10px 12px;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.72);
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.work-cover {
+  width: 62px;
+  height: 82px;
+  flex: 0 0 62px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #0f172a;
+}
+
+.work-cover img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  background: #0f172a;
+}
+
+.work-cover-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 9px;
+  background:
+    radial-gradient(60px 60px at 50% 20%, rgba(124, 108, 246, 0.36), transparent 70%),
+    linear-gradient(150deg, #172033, #0b1220);
+}
+
+.work-cover-fallback .svg-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.confirm-target-work {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.confirm-target-work .work-cover {
+  width: 44px;
+  height: 58px;
+  flex-basis: 44px;
+  border-radius: 8px;
 }
 
 .work-row:hover {
@@ -3375,7 +3527,8 @@ select {
   }
 
   .matrix-workspace {
-    grid-template-columns: 214px minmax(0, 1fr);
+    grid-template-columns: 168px minmax(0, 1fr);
+    gap: 10px;
   }
 }
 

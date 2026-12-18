@@ -219,24 +219,45 @@ def test_works_parsers() -> None:
 
     douyin = _parse_douyin_items(
         [
-            {"aweme_id": "7001", "desc": "生日原创", "create_time": 1700000000},
+            {
+                "aweme_id": "7001",
+                "desc": "生日原创",
+                "create_time": 1700000000,
+                "video": {"cover": {"url_list": ["https://cover.test/dy.jpg"]}},
+            },
             {"aweme_id": "7002", "desc": "图集", "images": [{"url": "x"}]},
         ]
     )
     assert len(douyin) == 1 and douyin[0]["workId"] == "7001" and douyin[0]["title"] == "生日原创", douyin
+    assert douyin[0]["coverUrl"] == "https://cover.test/dy.jpg", douyin
 
     kuaishou = _parse_kuaishou_items(
         [
-            {"workId": "ks1", "title": "快手作品", "uploadTime": 1700000000000, "showDuration": True},
+            {
+                "workId": "ks1",
+                "title": "快手作品",
+                "uploadTime": 1700000000000,
+                "showDuration": True,
+                "coverUrls": [{"url": "https://cover.test/ks.jpg"}],
+            },
             {"workId": "ks2", "title": "图集", "showDuration": False},
         ]
     )
     assert len(kuaishou) == 1 and kuaishou[0]["workId"] == "ks1" and kuaishou[0]["title"] == "快手作品", kuaishou
+    assert kuaishou[0]["coverUrl"] == "https://cover.test/ks.jpg", kuaishou
 
     tencent = _parse_tencent_items(
-        [{"objectId": "ex1", "desc": {"description": "视频号   作品"}, "createTime": 1700000000}]
+        [
+            {
+                "objectId": "ex1",
+                "desc": {"description": "视频号   作品"},
+                "createTime": 1700000000,
+                "objectDesc": {"media": [{"coverUrl": "https://cover.test/wx.jpg"}]},
+            }
+        ]
     )
     assert len(tencent) == 1 and tencent[0]["workId"] == "ex1" and tencent[0]["title"] == "视频号 作品", tencent
+    assert tencent[0]["coverUrl"] == "https://cover.test/wx.jpg", tencent
     print("works parsers smoke -> OK")
 
 
@@ -294,6 +315,32 @@ async def test_works_helpers(tmp: Path) -> None:
     print("works UI helper smoke -> OK")
 
 
+async def test_optional_title_validator() -> None:
+    from declaration_patches import allow_empty_title_on
+
+    class Dummy:
+        def __init__(self) -> None:
+            self.title = ""
+            self.seen = ""
+
+        async def validate_upload_args(self) -> str:
+            self.seen = self.title
+            if not self.title or not str(self.title).strip():
+                raise ValueError("empty title")
+            return "ok"
+
+    allow_empty_title_on(Dummy)
+    allow_empty_title_on(Dummy)  # 幂等
+    empty = Dummy()
+    assert await empty.validate_upload_args() == "ok"
+    assert empty.seen == "x" and empty.title == "", (empty.seen, empty.title)
+    titled = Dummy()
+    titled.title = "正常标题"
+    assert await titled.validate_upload_args() == "ok"
+    assert titled.seen == "正常标题" and titled.title == "正常标题"
+    print("optional title validator smoke -> OK")
+
+
 async def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="vp-worker-smoke-"))
     try:
@@ -302,6 +349,7 @@ async def main() -> None:
         await test_publish_status_scan(tmp)
         await test_works_helpers(tmp)
         test_works_parsers()
+        await test_optional_title_validator()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("WORKER_SMOKE_OK")

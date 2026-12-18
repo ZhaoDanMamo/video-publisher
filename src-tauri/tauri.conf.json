@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "融媒发布台",
-        "width": 1260,
-        "height": 840,
-        "minWidth": 1024,
-        "minHeight": 700,
+        "width": 1400,
+        "height": 880,
+        "minWidth": 1120,
+        "minHeight": 720,
         "resizable": true,
         "center": true
       }

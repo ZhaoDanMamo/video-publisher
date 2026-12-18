@@ -217,7 +217,7 @@ fn target_url_for_existing(platform: &str, state: &Value, status: &str) -> Strin
     match platform {
         // 快手 cp 首页/管理页未登录只显示平台介绍，没有二维码；没有登录 Cookie 时直达 passport 扫码页
         "kuaishou" => {
-            if state_has_auth_cookie(platform, state) {
+            if state_has_auth_cookie(platform, state) && status != "invalid" {
                 entry_url(platform).to_string()
             } else {
                 login_url(platform).to_string()
@@ -352,7 +352,7 @@ fn parse_same_site(raw: &str) -> Option<SameSite> {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn stored_cookie_to_tauri(c: &StoredCookie) -> Option<Cookie<'static>> {
     if c.name.trim().is_empty() || c.domain.trim().is_empty() {
         return None;
@@ -901,7 +901,23 @@ pub async fn open(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let pending = fresh_login || account_id_clean.is_none();
+    let requested_pending = fresh_login || account_id_clean.is_none();
+
+    // 每个平台只保留一个账号：无账号的扫码请求会先查平台是否已有账号；
+    // 已存在时复用该账号（重新登录只刷新其登录态），不再新建第二个账号。
+    let target_account_id = if requested_pending {
+        let existing = {
+            let conn = core.db.lock().unwrap();
+            db::list_accounts(&conn)?
+                .into_iter()
+                .find(|a| a.platform == platform)
+                .map(|a| a.id)
+        };
+        existing
+    } else {
+        account_id_clean
+    };
+    let pending = requested_pending && target_account_id.is_none();
 
     let (account_id, account_name, previous_state, existing_status) = if pending {
         let simple = uuid::Uuid::new_v4().simple().to_string();
@@ -909,7 +925,8 @@ pub async fn open(
         let name = format!("{platform}_{}", &simple[..8]);
         (id, name, empty_state(), String::new())
     } else {
-        let id = account_id_clean.unwrap();
+        let id = target_account_id
+            .ok_or_else(|| AppError::Msg("账号不存在或已被删除，请刷新账号列表".into()))?;
         let (account, blob) = {
             let conn = core.db.lock().unwrap();
             db::get_account_with_blob(&conn, &id)?
@@ -931,7 +948,7 @@ pub async fn open(
         (account.id, account.account_name, state_value, account.status)
     };
 
-    let target = if pending {
+    let target = if pending || fresh_login {
         login_url(platform).to_string()
     } else {
         target_url_for_existing(platform, &previous_state, &existing_status)

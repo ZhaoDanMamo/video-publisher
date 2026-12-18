@@ -455,6 +455,9 @@ pub struct PlatformWork {
     pub publish_time: String,
     #[serde(default)]
     pub url: Option<String>,
+    /// 平台返回的作品封面图 URL（列表页展示缩略图用）。
+    #[serde(default)]
+    pub cover_url: Option<String>,
     #[serde(default)]
     pub work_type: Option<String>,
     #[serde(default)]

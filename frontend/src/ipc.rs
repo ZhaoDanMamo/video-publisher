@@ -148,6 +148,7 @@ pub struct PlatformWork {
     pub title: String,
     pub publish_time: String,
     pub url: Option<String>,
+    pub cover_url: Option<String>,
     pub work_type: Option<String>,
     pub status: Option<String>,
     pub status_state: Option<String>,

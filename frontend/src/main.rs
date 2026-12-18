@@ -848,7 +848,11 @@ fn PlatformSettings(
         let current = account.get_untracked();
         let valid = !current.is_empty() && list.iter().any(|a| a.id == current && a.platform == pid);
         if !valid {
-            match list.iter().find(|a| a.platform == pid) {
+            let first = list
+                .iter()
+                .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+                .or_else(|| list.iter().find(|a| a.platform == pid));
+            match first {
                 Some(first) => account.set(first.id.clone()),
                 None => account.set(String::new()),
             }
@@ -899,24 +903,47 @@ fn PlatformSettings(
             </div>
 
             <div class="settings-section">
-                <div class="settings-label"><span>"发布账号"</span><span class="req">"*"</span></div>
-                <select
-                    class="select"
-                    prop:value=move || account.get()
-                    on:change=move |ev| account.set(event_target_value(&ev))
-                    disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid)
-                >
-                    <option value="">"请选择账号"</option>
-                    <For
-                        each={move || ctx.accounts.get().into_iter().filter(|a| a.platform == pid).collect::<Vec<_>>()}
-                        key=|a| a.id.clone()
-                        children={move |a| view! {
-                            <option value=a.id.clone()>
-                                {format!("{}（{}）", a.account_name, account_status_label(&a.status))}
-                            </option>
-                        }}
-                    />
-                </select>
+                <div class="settings-label"><span>"发布账号"</span><span class="optional">"（每平台 1 个默认账号）"</span></div>
+                <div class="account-display">
+                    {move || {
+                        let list = ctx.accounts.get();
+                        match list
+                            .iter()
+                            .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+                            .or_else(|| list.iter().find(|a| a.platform == pid))
+                        {
+                            Some(a) => {
+                                let initial = a
+                                    .account_name
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "?".into())
+                                    .to_uppercase();
+                                let cls = if a.has_cookie && a.status != "invalid" {
+                                    "badge badge-valid"
+                                } else {
+                                    account_status_class(&a.status)
+                                };
+                                let status_text = if a.has_cookie {
+                                    account_status_label(&a.status)
+                                } else {
+                                    "未登录"
+                                };
+                                view! {
+                                    <span class="account-avatar small">{initial}</span>
+                                    <span class="account-display-main">
+                                        <b>{a.account_name.clone()}</b>
+                                        <span class=cls>{status_text}</span>
+                                    </span>
+                                }.into_any()
+                            }
+                            None => view! {
+                                <span class="account-display-empty">"未登录账号，请先到「账号矩阵」扫码登录"</span>
+                            }.into_any(),
+                        }
+                    }}
+                </div>
             </div>
 
             <div class="settings-section">
@@ -1406,10 +1433,6 @@ fn PublishView() -> impl IntoView {
             return;
         }
         let title_val = title.get_untracked().trim().to_string();
-        if title_val.is_empty() {
-            show_toast(&ctx, "error", "请填写视频标题");
-            return;
-        }
         let accs = ctx.accounts.get_untracked();
         let selections = [
             ("douyin", sel_douyin.get_untracked(), acc_douyin.get_untracked()),
@@ -1756,13 +1779,13 @@ fn PublishView() -> impl IntoView {
                         </div>
                         <div class="field">
                             <div class="field-label">
-                                <span>"视频标题"</span>
+                                <span>"视频标题"<span class="optional">"（选填）"</span></span>
                                 <span class="field-hint">{move || format!("{}/30", title.get().chars().count())}</span>
                             </div>
                             <input
                                 class="input"
                                 type="text"
-                                placeholder="输入视频默认标题（抖音、微博最多 30 字；各平台可单独覆盖）"
+                                placeholder="视频默认标题（选填，抖音、微博最多 30 字；各平台可单独覆盖）"
                                 prop:value=move || title.get()
                                 on:input=move |ev| title.set(event_target_value(&ev))
                             />
@@ -1967,6 +1990,37 @@ fn PublishView() -> impl IntoView {
 // 作品资产 / 撤销发布
 // ---------------------------------------------------------------------------
 #[component]
+fn WorkCover(cover_url: Option<String>) -> impl IntoView {
+    let failed = RwSignal::new(false);
+    let url = cover_url.unwrap_or_default().trim().to_string();
+    view! {
+        <div class="work-cover">
+            {move || {
+                if url.is_empty() || failed.get() {
+                    view! {
+                        <div class="work-cover-fallback">
+                            <Icon name="video"/>
+                            <span>"暂无封面"</span>
+                        </div>
+                    }.into_any()
+                } else {
+                    let src = url.clone();
+                    view! {
+                        <img
+                            src=src
+                            alt="作品封面"
+                            loading="lazy"
+                            referrerpolicy="no-referrer"
+                            on:error=move |_| failed.set(true)
+                        />
+                    }.into_any()
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
 fn AssetsView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     let platform = RwSignal::new("douyin".to_string());
@@ -1984,7 +2038,11 @@ fn AssetsView() -> impl IntoView {
         let current = account.get_untracked();
         let valid = !current.is_empty() && list.iter().any(|a| a.id == current && a.platform == pid);
         if !valid {
-            match list.iter().find(|a| a.platform == pid) {
+            match list
+                .iter()
+                .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+                .or_else(|| list.iter().find(|a| a.platform == pid))
+            {
                 Some(first) => account.set(first.id.clone()),
                 None => account.set(String::new()),
             }
@@ -2109,39 +2167,35 @@ fn AssetsView() -> impl IntoView {
                         />
                     </div>
                     <div class="asset-account-row">
-                        <select
-                            class="select asset-account-select"
-                            prop:value=move || account.get()
-                            on:change=move |ev| {
-                                account.set(event_target_value(&ev));
-                                works.set(Vec::new());
-                                loaded.set(false);
-                                error.set(String::new());
-                            }
-                            disabled=move || {
+                        <div class="asset-account-chip">
+                            {move || {
                                 let pid = platform.get();
-                                pid == "weibo"
-                                    || ctx.accounts.get().iter().all(|a| a.platform != pid)
-                            }
-                        >
-                            <option value="">"选择已登录账号"</option>
-                            <For
-                                each={move || {
-                                    let pid = platform.get();
-                                    ctx.accounts
-                                        .get()
-                                        .into_iter()
-                                        .filter(|a| a.platform == pid)
-                                        .collect::<Vec<_>>()
-                                }}
-                                key=|a| a.id.clone()
-                                children={move |a| view! {
-                                    <option value=a.id.clone()>
-                                        {format!("{}（{}）", a.account_name, account_status_label(&a.status))}
-                                    </option>
-                                }}
-                            />
-                        </select>
+                                match ctx.accounts.get().into_iter().find(|a| a.platform == pid) {
+                                    Some(a) => {
+                                        let initial = a
+                                            .account_name
+                                            .chars()
+                                            .next()
+                                            .map(|c| c.to_string())
+                                            .unwrap_or_else(|| "?".into())
+                                            .to_uppercase();
+                                        let cls = if a.has_cookie && a.status == "valid" {
+                                            "badge badge-valid"
+                                        } else {
+                                            account_status_class(&a.status)
+                                        };
+                                        view! {
+                                            <span class="account-avatar tiny">{initial}</span>
+                                            <span class="asset-account-name">{a.account_name.clone()}</span>
+                                            <span class=cls>{account_status_label(&a.status)}</span>
+                                        }.into_any()
+                                    }
+                                    None => view! {
+                                        <span class="asset-account-empty">"未添加账号，请先到「账号矩阵」扫码登录"</span>
+                                    }.into_any(),
+                                }
+                            }}
+                        </div>
                         <button
                             class="btn btn-primary btn-sm"
                             disabled=move || {
@@ -2236,6 +2290,7 @@ fn AssetsView() -> impl IntoView {
                                     let w_click = w.clone();
                                     view! {
                                         <div class="work-row">
+                                            <WorkCover cover_url=w.cover_url.clone() />
                                             <div class="work-main">
                                                 <div class="work-title-line">
                                                     <span class="work-title">{title_text}</span>
@@ -2270,6 +2325,7 @@ fn AssetsView() -> impl IntoView {
                     } else {
                         work.title.clone()
                     };
+                    let cover_url = work.cover_url.clone();
                     view! {
                         <div class="modal-mask">
                             <div class="modal confirm-modal">
@@ -2278,8 +2334,9 @@ fn AssetsView() -> impl IntoView {
                                 <p class="sms-desc">
                                     "将从平台账号中删除以下作品，操作不可恢复。删除后会自动刷新作品列表确认结果。"
                                 </p>
-                                <div class="confirm-target">
-                                    {format!("{} · {}", platform_label(&platform.get()), title)}
+                                <div class="confirm-target confirm-target-work">
+                                    <WorkCover cover_url=cover_url />
+                                    <span>{format!("{} · {}", platform_label(&platform.get()), title)}</span>
                                 </div>
                                 <div class="sms-actions">
                                     <button
@@ -2589,9 +2646,9 @@ fn AccountsView() -> impl IntoView {
 
     let open_platform = open_embedded.clone();
     let open_account = open_embedded.clone();
-    let open_add = open_embedded.clone();
     let open_placeholder = open_embedded.clone();
     let open_confirm_bar = open_embedded.clone();
+    let open_add_head = open_embedded.clone();
 
     view! {
         <div class="page accounts-page">
@@ -2602,7 +2659,7 @@ fn AccountsView() -> impl IntoView {
                         {move || format!("{} 个账号在线", ctx.accounts.get().iter().filter(|a| a.status == "valid").count())}
                     </span>
                     <span class="toolbar-note">
-                        "点击平台或账号，在右侧内嵌浏览器中直接打开平台真实网页：未登录可直接扫码，已登录可查看账号信息、作品资产并撤销 / 删除作品。"
+                        "点击左侧平台即可在右侧直接操作平台真实网页；每个平台保留 1 个账号，未登录可直接扫码。"
                     </span>
                 </div>
                 <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_accounts(ctx)>
@@ -2613,7 +2670,6 @@ fn AccountsView() -> impl IntoView {
             <div class="matrix-workspace">
                 <aside class="card matrix-side">
                     <div class="matrix-side-head">
-                        <div class="card-kicker">"PLATFORMS"</div>
                         <div class="card-title">"平台与账号"</div>
                     </div>
                     <div class="matrix-platform-list">
@@ -2663,16 +2719,26 @@ fn AccountsView() -> impl IntoView {
                     <div class="matrix-accounts">
                         <div class="matrix-accounts-head">
                             <span>{move || format!("{} 账号", platform_label(&selected_platform.get()))}</span>
-                            <button
-                                class="link-btn"
-                                disabled=move || opening.get()
-                                on:click=move |_| {
-                                    let pid = selected_platform.get_untracked();
-                                    selected_account.set(String::new());
-                                    fresh_login.set(true);
-                                    open_add(pid, None, true);
+                            {move || {
+                                let pid = selected_platform.get();
+                                let has_account = ctx.accounts.get().iter().any(|a| a.platform == pid);
+                                if has_account || fresh_login.get() {
+                                    return None;
                                 }
-                            >"+ 扫码添加"</button>
+                                let open_click = open_add_head.clone();
+                                Some(view! {
+                                    <button
+                                        class="link-btn"
+                                        disabled=move || opening.get()
+                                        on:click=move |_| {
+                                            let pid = selected_platform.get_untracked();
+                                            selected_account.set(String::new());
+                                            fresh_login.set(true);
+                                            open_click(pid, None, true);
+                                        }
+                                    >"扫码登录"</button>
+                                })
+                            }}
                         </div>
                         <div class="matrix-account-list">
                             {move || {
@@ -2680,7 +2746,7 @@ fn AccountsView() -> impl IntoView {
                                     <div class="matrix-account pending active">
                                         <span class="account-avatar small pending"><span class="spinner tiny"></span></span>
                                         <span class="matrix-account-text">
-                                            <b>"新账号扫码登录"</b>
+                                            <b>"平台扫码登录"</b>
                                             <span class="badge badge-warn">"等待扫码"</span>
                                         </span>
                                     </div>
@@ -2876,6 +2942,8 @@ fn AccountsView() -> impl IntoView {
                                                     <button
                                                         type="button"
                                                         class="browser-tool-btn"
+                                                        title="检测登录态"
+                                                        aria-label="检测登录态"
                                                         disabled=move || checking.get()
                                                         on:click=move |_| {
                                                             if checking.get_untracked() {
@@ -2902,15 +2970,20 @@ fn AccountsView() -> impl IntoView {
                                                             });
                                                         }
                                                     >
-                                                        <Icon name="shield"/>
-                                                        {move || if checking.get() { "检测中…" } else { "检测登录态" }}
+                                                        {move || if checking.get() {
+                                                            view! { <span class="mini-spinner"></span> }.into_any()
+                                                        } else {
+                                                            view! { <Icon name="shield"/> }.into_any()
+                                                        }}
                                                     </button>
                                                     <button
                                                         type="button"
                                                         class="browser-tool-btn danger"
+                                                        title="删除账号"
+                                                        aria-label="删除账号"
                                                         on:click=move |_| delete_confirm.set(true)
                                                     >
-                                                        <Icon name="trash"/>"删除账号"
+                                                        <Icon name="trash"/>
                                                     </button>
                                                 </div>
                                             }

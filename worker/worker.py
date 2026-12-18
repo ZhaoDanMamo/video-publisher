@@ -411,13 +411,16 @@ async def _real_publish(req: dict[str, Any]) -> None:
     tracker.stage(10, "正在启动浏览器…", ceiling=16)
 
     if platform == "douyin":
+        from declaration_patches import allow_empty_title_on
         from douyin_sms import install_douyin_sms_hook
         from sau_commands.douyin import DouyinVideoUploadRequest, upload_video
         from uploader.douyin_uploader.main import (
             DOUYIN_PUBLISH_STRATEGY_IMMEDIATE,
             DOUYIN_PUBLISH_STRATEGY_SCHEDULED,
+            DouYinVideo,
         )
 
+        allow_empty_title_on(DouYinVideo)
         install_log_progress("douyin", tracker)
         # 清理上次残留的验证码，避免误用；运行期间由桌面端弹窗写入 DATA_DIR/verify_code.txt。
         for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
@@ -456,13 +459,14 @@ async def _real_publish(req: dict[str, Any]) -> None:
                 except OSError:
                     pass
     elif platform == "kuaishou":
-        from declaration_patches import PatchedKSVideo
+        from declaration_patches import PatchedKSVideo, allow_empty_title_on
         from uploader.ks_uploader.main import (
             KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE,
             KUAISHOU_PUBLISH_STRATEGY_SCHEDULED,
             ks_setup,
         )
 
+        allow_empty_title_on(PatchedKSVideo)
         install_log_progress("kuaishou", tracker)
         strategy = KUAISHOU_PUBLISH_STRATEGY_SCHEDULED if schedule else KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE
         tracker.stage(16, "正在检查快手登录态…", ceiling=22)
@@ -486,13 +490,14 @@ async def _real_publish(req: dict[str, Any]) -> None:
         arm_status_capture("kuaishou", title)
         await app.main()
     elif platform == "tencent":
-        from declaration_patches import PatchedTencentVideo
+        from declaration_patches import PatchedTencentVideo, allow_empty_title_on
         from uploader.tencent_uploader.main import (
             TENCENT_PUBLISH_STRATEGY_IMMEDIATE,
             TENCENT_PUBLISH_STRATEGY_SCHEDULED,
             tencent_setup,
         )
 
+        allow_empty_title_on(PatchedTencentVideo)
         install_log_progress("tencent", tracker)
         strategy = TENCENT_PUBLISH_STRATEGY_SCHEDULED if schedule else TENCENT_PUBLISH_STRATEGY_IMMEDIATE
         tracker.stage(16, "正在检查视频号登录态…", ceiling=22)
@@ -528,8 +533,9 @@ async def _real_publish(req: dict[str, Any]) -> None:
         arm_status_capture("tencent", title)
         await app.main()
     elif platform == "weibo":
-        from declaration_patches import PatchedWeiBoVideo
+        from declaration_patches import PatchedWeiBoVideo, allow_empty_title_on
 
+        allow_empty_title_on(PatchedWeiBoVideo)
         install_log_progress("weibo", tracker)
         cover = _opt_path("cover") or _opt_path("coverPortrait")
         if cover is None:

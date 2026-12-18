@@ -38,7 +38,7 @@
 | `shootDate` / `shootRegion` | 视频号 | 拍摄日期 `YYYY-MM-DD` / 拍摄地点数组 `[国家, 省, 市]`（仅视频标注=内容为自行拍摄时） |
 | `extraStatement` | 微博 | 可选补充声明 |
 
-`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式 `publish` 的 `result.data.publishStatus` 还会回显平台状态：`{state, label, source, raw, checkedAt}`，`state` 取值 `published`（已发布）/ `reviewing`（审核中/处理中）/ `submitted`（已提交待确认）/ `failed`（平台未通过）/ `draft`（视频号草稿已保存）。`status` 请求携带 `platform`、`accountId`、`accountName`、`title`、`headless`，用于对已完成任务回查平台作品状态（微博暂不支持自动回查），结果同样在 `result.data.publishStatus` 中返回。
+`publish` 请求的 `title` 为选填（可为空字符串）；`worker/declaration_patches.py` 的 `allow_empty_title_on` 放宽上游四平台非空标题校验，空标题时不会写入占位文案。`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式 `publish` 的 `result.data.publishStatus` 还会回显平台状态：`{state, label, source, raw, checkedAt}`，`state` 取值 `published`（已发布）/ `reviewing`（审核中/处理中）/ `submitted`（已提交待确认）/ `failed`（平台未通过）/ `draft`（视频号草稿已保存）。`status` 请求携带 `platform`、`accountId`、`accountName`、`title`、`headless`，用于对已完成任务回查平台作品状态（微博暂不支持自动回查），结果同样在 `result.data.publishStatus` 中返回。
 
 真实模式下登录/检测/发布/回查请求会携带 `accountId`，worker 据此使用 `<数据目录>/browser_profiles/<platform>_<accountId>` 作为该账号的持久化 Chromium 档案目录（Cookie 文件作为种子补齐缺失登录态）。
 
@@ -66,7 +66,7 @@
 - 已完成任务可调用 `status` 回查：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；微博暂不支持自动回查，返回错误提示到平台后台查看。
 - 桌面端账号矩阵不经过 worker 登录：由 Tauri 后端 `src-tauri/src/embedded.rs` 在应用内创建真实子 WKWebView 加载平台官方登录/管理页；登录成功后由 Rust 将 WKWebView 的 Cookie 与 localStorage 整理成 Playwright `storage_state` 格式（`{cookies:[{name,value,domain,path,expires,httpOnly,secure,sameSite}], origins:[{origin,localStorage:[{name,value}]}]}`）加密写入数据库，并在 worker 运行时解密为 `cookies/{platform}_{alias}.json` 种子；域 Cookie 保留 `.douyin.com` 这类前导点。
 - worker `login` 请求（`account_login_start` 备用接口 / CLI）仍保留：按设置里的 `headless` 运行，在平台真实登录页提取二维码并通过 `qr` 事件推送；生成的同一 storage_state 格式 Cookie 文件由 Rust 加密入库。
-- `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,workType,status,statusState}]`）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。
+- `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,coverUrl,workType,status,statusState}]`，`coverUrl` 从平台列表 JSON 自动提取）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。
 
 ## 平台键
 

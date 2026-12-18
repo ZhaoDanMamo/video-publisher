@@ -19,6 +19,30 @@ from uploader.tencent_uploader.main import TencentVideo
 from uploader.weibo_uploader.main import WeiBoVideo
 
 
+def allow_empty_title_on(cls) -> None:
+    """让上游必填标题校验允许空标题（产品侧标题为选填；上游仍只做其余校验）。
+
+    做法：空标题时临时填一个占位值通过上游的非空检查，进入实际填写前恢复为空，
+    这样表单里不会写入占位标题，描述/标签等其余字段照常提交。
+    """
+    if getattr(cls, "_vp_optional_title", False):
+        return
+    original = cls.validate_upload_args
+
+    async def validate_upload_args(self):  # type: ignore[no-untyped-def]
+        if self.title and str(self.title).strip():
+            return await original(self)
+        saved = self.title
+        self.title = "x"
+        try:
+            return await original(self)
+        finally:
+            self.title = saved
+
+    cls.validate_upload_args = validate_upload_args
+    cls._vp_optional_title = True
+
+
 def _log(tag: str, message: str) -> None:
     print(f"[{tag}] {message}", file=sys.stderr)
 

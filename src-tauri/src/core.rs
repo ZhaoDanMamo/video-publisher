@@ -642,9 +642,6 @@ impl Core {
                 return Err(AppError::Msg(format!("{label}：账号「{}」登录态已失效，请重新登录后再发布", account.account_name)));
             }
             let title = item.title.trim();
-            if title.is_empty() {
-                return Err(AppError::Msg(format!("{label}：标题不能为空")));
-            }
             if let Some(limit) = title_limit(platform) {
                 if title.chars().count() > limit {
                     return Err(AppError::Msg(format!(
@@ -1413,6 +1410,19 @@ mod tests {
             }],
         };
         assert!(core.publish_submit(bad).is_err());
+
+        // 校验：标题选填（留空允许通过，不再强制“标题不能为空”）
+        let optional_title = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "douyin".into(),
+                account_id: accounts[0].id.clone(),
+                title: String::new(),
+                ..Default::default()
+            }],
+        };
+        assert!(core.publish_submit(optional_title).is_ok());
 
         // 校验：账号与平台不匹配
         let mismatch = PublishRequest {

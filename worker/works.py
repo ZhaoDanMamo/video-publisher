@@ -60,10 +60,19 @@ _KS_DOM_ROWS_JS = r"""
   document.querySelectorAll('.video-item').forEach(item => {
     const titleEl = item.querySelector('.video-item__detail__row__title');
     const dateEl = item.querySelector('.video-item__detail__row__date');
+    const coverImg = item.querySelector('.video-item__cover img, img');
+    let cover = coverImg ? (coverImg.currentSrc || coverImg.src || coverImg.getAttribute('src') || '') : '';
+    if (!cover) {
+      const bgEl = item.querySelector('[style*="background-image"]');
+      const bg = bgEl ? (bgEl.getAttribute('style') || '') : '';
+      const match = /url\(["']?([^"')]+)["']?\)/.exec(bg);
+      if (match) cover = match[1];
+    }
     rows.push({
       title: titleEl ? (titleEl.textContent || '').trim() : '',
       time: dateEl ? (dateEl.textContent || '').trim() : '',
       isVideo: !!item.querySelector('.video-item__cover__duration'),
+      cover: cover || '',
     });
   });
   return rows;
@@ -285,6 +294,86 @@ def _fmt_epoch(ts: Any) -> str:
         return ""
 
 
+def _normalize_cover_url(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    url = value.strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    if url.startswith("http://") or url.startswith("https://"):
+        return url
+    return ""
+
+
+def _first_url_in(value: Any, depth: int = 0) -> str:
+    if depth > 4:
+        return ""
+    if isinstance(value, str):
+        return _normalize_cover_url(value)
+    if isinstance(value, list):
+        for item in value[:8]:
+            url = _first_url_in(item, depth + 1)
+            if url:
+                return url
+        return ""
+    if isinstance(value, dict):
+        for key in (
+            "url_list",
+            "urlList",
+            "url",
+            "Url",
+            "URL",
+            "src",
+            "srcUrl",
+            "uri",
+            "download_url",
+            "downloadUrl",
+        ):
+            if key in value:
+                url = _first_url_in(value.get(key), depth + 1)
+                if url:
+                    return url
+        for nested in value.values():
+            url = _first_url_in(nested, depth + 1)
+            if url:
+                return url
+    return ""
+
+
+def _extract_cover_url(item: Any) -> str:
+    """从各平台作品 JSON 中尽量提取封面 URL（不假设单一字段名，兼容平台改版）。
+
+    抖音: video.cover.url_list[0]；快手: coverUrls[0].url / coverUrl；
+    视频号: objectDesc.media[0].coverUrl / thumbUrl。
+    """
+    if not isinstance(item, (dict, list)):
+        return ""
+
+    def walk(node: Any, depth: int) -> str:
+        if depth > 7:
+            return ""
+        if isinstance(node, dict):
+            for key, val in node.items():
+                lk = str(key).lower().replace("-", "_")
+                if "cover" in lk or "thumb" in lk or "poster" in lk:
+                    url = _first_url_in(val)
+                    if url:
+                        return url
+            for val in node.values():
+                if isinstance(val, (dict, list)):
+                    url = walk(val, depth + 1)
+                    if url:
+                        return url
+        elif isinstance(node, list):
+            for val in node[:10]:
+                url = walk(val, depth + 1)
+                if url:
+                    return url
+        return ""
+
+    return walk(item, 0)
+
+
 def _parse_douyin_items(items: Any, limit: int = 30) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in items or []:
@@ -303,6 +392,7 @@ def _parse_douyin_items(items: Any, limit: int = 30) -> list[dict[str, Any]]:
                 "title": title,
                 "publishTime": _fmt_epoch(item.get("create_time")),
                 "url": f"https://www.douyin.com/video/{aweme_id}",
+                "coverUrl": _extract_cover_url(item),
                 "workType": "video",
                 "status": "",
                 "statusState": "",
@@ -336,6 +426,7 @@ def _parse_kuaishou_items(items: Any, limit: int = 30) -> list[dict[str, Any]]:
                 "title": title,
                 "publishTime": publish_time,
                 "url": f"https://www.kuaishou.com/short-video/{work_id}" if work_id else "",
+                "coverUrl": _extract_cover_url(item),
                 "workType": "video",
                 "status": "",
                 "statusState": "",
@@ -364,6 +455,7 @@ def _parse_tencent_items(items: Any, limit: int = 30) -> list[dict[str, Any]]:
                 "title": title,
                 "publishTime": _fmt_epoch(item.get("createTime")),
                 "url": "",
+                "coverUrl": _extract_cover_url(item),
                 "workType": "video",
                 "status": "",
                 "statusState": "",
@@ -482,6 +574,7 @@ async def _list_kuaishou(page: Any, limit: int) -> list[dict[str, Any]]:
                     "title": title,
                     "publishTime": str(row.get("time") or ""),
                     "url": "",
+                    "coverUrl": _normalize_cover_url(row.get("cover") or ""),
                     "workType": "video",
                     "status": "",
                     "statusState": "",
