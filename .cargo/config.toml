@@ -1,0 +1,5 @@
+[build]
+target-dir = ".cache/cargo-target"
+
+[net]
+git-fetch-with-cli = true

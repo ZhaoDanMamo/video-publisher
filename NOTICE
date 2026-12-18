@@ -1,0 +1,46 @@
+融媒发布台（video-publisher）
+Copyright (c) 2026
+
+本项目代码采用 MIT License（见下方）。
+
+第三方组件与上游项目
+====================
+
+1) social-auto-upload
+   - 仓库：https://github.com/dreammis/social-auto-upload
+   - 许可证：MIT License（Copyright (c) 2023 dreammis）
+   - 使用方式：作为 worker 的自动化内核，以独立 clone 方式固定在 worker/upstream/UPSTREAM_COMMIT 指定的 commit
+     （ea113097bd14956975129f0008ecccd221d02218），通过 `uv pip install -e` 安装到项目 .venv。
+   - 上游完整许可证见 worker/upstream/social-auto-upload/LICENSE。
+
+2) Tauri / Leptos / rmcp / patchright 等 Rust / Python 依赖
+   - Tauri：Apache-2.0 OR MIT
+   - Leptos：MIT
+   - rmcp（Model Context Protocol Rust SDK）：Apache-2.0
+   - patchright / Playwright（Chromium）：Apache-2.0（Chromium 自身许可见其二进制分发）
+   - 其余 crates 与 Python 包许可证以各自 Cargo.lock / 安装元数据为准，均通过包管理器直接引用，未修改其源码。
+
+3) 说明
+   - 本项目未使用 Go / MyGo、Vue、Electron、Flask、CloakBrowser、QianFan-Sync 的代码。
+   - 本项目在未签名状态下仅供本机开发与测试使用。
+
+MIT License
+-----------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

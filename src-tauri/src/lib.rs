@@ -1,0 +1,223 @@
+pub mod core;
+pub mod crypto;
+pub mod db;
+pub mod error;
+pub mod mcp;
+pub mod models;
+pub mod worker;
+
+use crate::core::Core;
+use crate::error::{AppError, AppResult};
+use crate::models::*;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+
+/// 默认应用数据目录：
+/// 1) 环境变量 VIDEO_PUBLISHER_DATA_DIR 优先；
+/// 2) 开发/隔离模式（可执行文件位于项目内）自动使用 `<项目>/.cache/dev-data`，不写全局目录；
+/// 3) 独立安装包（脱离项目目录）回退到 macOS 标准目录
+///    ~/Library/Application Support/com.videopublisher.app。
+pub fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("VIDEO_PUBLISHER_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    if let Some(root) = crate::worker::find_project_root() {
+        return root.join(".cache/dev-data");
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("Library/Application Support/com.videopublisher.app")
+}
+
+// ---------------------------------------------------------------------------
+// Tauri commands
+// ---------------------------------------------------------------------------
+#[tauri::command]
+fn platform_list() -> Vec<PlatformInfo> {
+    #[cfg(debug_assertions)]
+    eprintln!("[cmd] platform_list invoked from frontend");
+    models::platform_list()
+}
+
+#[tauri::command]
+fn account_list(state: tauri::State<'_, Arc<Core>>) -> AppResult<Vec<Account>> {
+    state.list_accounts()
+}
+
+#[tauri::command]
+fn account_login_start(
+    state: tauri::State<'_, Arc<Core>>,
+    platform: String,
+    account_name: Option<String>,
+) -> AppResult<LoginTicket> {
+    state.inner().login_start(&platform, account_name)
+}
+
+#[tauri::command]
+fn account_login_status(state: tauri::State<'_, Arc<Core>>, login_id: String) -> AppResult<LoginTicket> {
+    state.login_status(&login_id)
+}
+
+#[tauri::command]
+fn account_login_cancel(state: tauri::State<'_, Arc<Core>>, login_id: String) -> AppResult<LoginTicket> {
+    state.login_cancel(&login_id)
+}
+
+#[tauri::command]
+async fn account_check(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Account> {
+    let core = Arc::clone(state.inner());
+    core.account_check(&id).await
+}
+
+#[tauri::command]
+fn account_delete(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<()> {
+    state.delete_account(&id)
+}
+
+#[tauri::command]
+fn publish_submit(state: tauri::State<'_, Arc<Core>>, request: PublishRequest) -> AppResult<PublishResult> {
+    state.inner().publish_submit(request)
+}
+
+#[tauri::command]
+fn task_list(state: tauri::State<'_, Arc<Core>>, limit: Option<i64>) -> AppResult<Vec<Task>> {
+    state.task_list(limit)
+}
+
+#[tauri::command]
+fn history_list(state: tauri::State<'_, Arc<Core>>, limit: Option<i64>) -> AppResult<Vec<Task>> {
+    state.history_list(limit)
+}
+
+#[tauri::command]
+fn task_get(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
+    state.task_get(&id)
+}
+
+#[tauri::command]
+fn task_cancel(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
+    state.task_cancel(&id)
+}
+
+#[tauri::command]
+fn task_retry(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<Task> {
+    state.inner().task_retry(&id)
+}
+
+#[tauri::command]
+fn settings_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<Settings> {
+    state.get_settings()
+}
+
+#[tauri::command]
+fn settings_update(state: tauri::State<'_, Arc<Core>>, settings: Settings) -> AppResult<Settings> {
+    state.update_settings(settings)
+}
+
+#[tauri::command]
+async fn worker_ping(state: tauri::State<'_, Arc<Core>>) -> AppResult<Value> {
+    let core = Arc::clone(state.inner());
+    core.worker_ping().await
+}
+
+#[tauri::command]
+fn app_info(state: tauri::State<'_, Arc<Core>>) -> AppResult<Value> {
+    #[cfg(debug_assertions)]
+    eprintln!("[cmd] app_info invoked from frontend");
+    Ok(state.app_info())
+}
+
+#[tauri::command]
+fn draft_list(state: tauri::State<'_, Arc<Core>>) -> AppResult<Vec<Draft>> {
+    state.list_drafts()
+}
+
+#[tauri::command]
+fn draft_save(state: tauri::State<'_, Arc<Core>>, input: DraftInput) -> AppResult<Draft> {
+    state.save_draft(input)
+}
+
+#[tauri::command]
+fn draft_delete(state: tauri::State<'_, Arc<Core>>, id: String) -> AppResult<()> {
+    state.delete_draft(&id)
+}
+
+#[tauri::command]
+async fn pick_file(app: tauri::AppHandle, kind: Option<String>) -> AppResult<Option<String>> {
+    let title = match kind.as_deref() {
+        Some("image") => "选择图片文件",
+        Some("video") => "选择视频文件",
+        _ => "选择文件",
+    };
+    let picked = app.dialog().file().set_title(title).blocking_pick_file();
+    match picked {
+        Some(fp) => match fp.into_path() {
+            Ok(path) => Ok(Some(path.to_string_lossy().to_string())),
+            Err(e) => Err(AppError::Msg(format!("无法解析文件路径：{e}"))),
+        },
+        None => Ok(None),
+    }
+}
+
+pub fn run_app() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = default_data_dir();
+            let core = Core::new(data_dir)?;
+            app.manage(core);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            platform_list,
+            account_list,
+            account_login_start,
+            account_login_status,
+            account_login_cancel,
+            account_check,
+            account_delete,
+            publish_submit,
+            task_list,
+            history_list,
+            task_get,
+            task_cancel,
+            task_retry,
+            settings_get,
+            settings_update,
+            worker_ping,
+            app_info,
+            draft_list,
+            draft_save,
+            draft_delete,
+            pick_file,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running video-publisher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_list_has_exactly_four_platforms() {
+        let list = models::platform_list();
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["douyin", "kuaishou", "tencent", "weibo"]);
+        assert_eq!(models::title_limit("weibo"), Some(30));
+        assert!(!models::supports_schedule("weibo"));
+    }
+}

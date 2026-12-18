@@ -1,0 +1,1020 @@
+use crate::crypto;
+use crate::db;
+use crate::error::{AppError, AppResult};
+use crate::models::*;
+use crate::worker::{terminate_process_group, WorkerConfig};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Mutex as AsyncMutex;
+
+pub struct Core {
+    pub data_dir: PathBuf,
+    pub db: Mutex<Connection>,
+    pub worker: WorkerConfig,
+    pub master_key: [u8; 32],
+    logins: Mutex<HashMap<String, LoginTicket>>,
+    login_pids: Mutex<HashMap<String, u32>>,
+    running_pids: Mutex<HashMap<String, u32>>,
+    publish_gate: AsyncMutex<()>,
+}
+
+impl Core {
+    pub fn new(data_dir: PathBuf) -> AppResult<Arc<Self>> {
+        std::fs::create_dir_all(&data_dir)?;
+        std::fs::create_dir_all(data_dir.join("cookies"))?;
+        std::fs::create_dir_all(data_dir.join("qrcodes"))?;
+        let conn = db::open(&data_dir.join("app.db"))?;
+        let master_key = crypto::load_or_create_master_key(&data_dir)?;
+        let worker = WorkerConfig::discover();
+        Ok(Arc::new(Self {
+            data_dir,
+            db: Mutex::new(conn),
+            worker,
+            master_key,
+            logins: Mutex::new(HashMap::new()),
+            login_pids: Mutex::new(HashMap::new()),
+            running_pids: Mutex::new(HashMap::new()),
+            publish_gate: AsyncMutex::new(()),
+        }))
+    }
+
+    // ------------------------------------------------------------------
+    // Settings
+    // ------------------------------------------------------------------
+    pub fn get_settings(&self) -> AppResult<Settings> {
+        let conn = self.db.lock().unwrap();
+        db::read_settings(&conn)
+    }
+
+    pub fn update_settings(&self, settings: Settings) -> AppResult<Settings> {
+        {
+            let conn = self.db.lock().unwrap();
+            db::write_settings(&conn, &settings)?;
+        }
+        self.get_settings()
+    }
+
+    // ------------------------------------------------------------------
+    // Accounts
+    // ------------------------------------------------------------------
+    pub fn list_accounts(&self) -> AppResult<Vec<Account>> {
+        let conn = self.db.lock().unwrap();
+        db::list_accounts(&conn)
+    }
+
+    pub fn get_account(&self, id: &str) -> AppResult<Account> {
+        let conn = self.db.lock().unwrap();
+        db::get_account(&conn, id)?.ok_or_else(|| AppError::Msg(format!("账号不存在：{id}")))
+    }
+
+    pub fn delete_account(&self, id: &str) -> AppResult<()> {
+        let cookie_file = {
+            let conn = self.db.lock().unwrap();
+            let account = db::get_account(&conn, id)?;
+            db::delete_account(&conn, id)?;
+            account.and_then(|a| a.cookie_file)
+        };
+        if let Some(name) = cookie_file {
+            let _ = std::fs::remove_file(self.data_dir.join("cookies").join(name));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Login (扫码登录，独立长驻子进程 + 后台线程读取事件)
+    // ------------------------------------------------------------------
+    pub fn login_start(self: &Arc<Self>, platform: &str, account_name: Option<String>) -> AppResult<LoginTicket> {
+        if !is_valid_platform(platform) {
+            return Err(AppError::Msg(format!("不支持的平台：{platform}")));
+        }
+        let settings = self.get_settings()?;
+        let account_name = match account_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(name) => name,
+            None => format!("{platform}_{}", &uuid::Uuid::new_v4().simple().to_string()[..6]),
+        };
+        if account_name.chars().count() > 40 {
+            return Err(AppError::Msg("账号别名过长（最多 40 个字符）".into()));
+        }
+        if account_name.chars().any(|c| c.is_whitespace() || c == '/' || c == '\\' || c == ':') {
+            return Err(AppError::Msg("账号别名不能包含空白或 / \\ : 等字符".into()));
+        }
+
+        let account_id = {
+            let conn = self.db.lock().unwrap();
+            match db::find_account_id(&conn, platform, &account_name)? {
+                Some(id) => id,
+                None => format!("acc_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            }
+        };
+
+        let login_id = format!("login_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let ticket = LoginTicket {
+            login_id: login_id.clone(),
+            platform: platform.to_string(),
+            account_name: account_name.clone(),
+            account_id: None,
+            status: "starting".into(),
+            message: "正在启动登录流程…".into(),
+            qr_data_url: None,
+            progress: 0,
+        };
+        self.logins.lock().unwrap().insert(login_id.clone(), ticket.clone());
+
+        let mut cmd = self.worker.std_command("login", &self.data_dir, settings.fake_mode);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.update_login(&login_id, |t| {
+                    t.status = "failed".into();
+                    t.message = format!("无法启动 Python worker：{e}（{}）", self.worker.python.display());
+                });
+                return self.login_ticket(&login_id);
+            }
+        };
+        let pid = child.id();
+        self.login_pids.lock().unwrap().insert(login_id.clone(), pid);
+        let payload = json!({
+            "platform": platform,
+            "accountName": account_name,
+            "headless": settings.headless,
+        });
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(format!("{payload}\n").as_bytes());
+            let _ = stdin.flush();
+        }
+        // stdin 在此 drop，worker 读完一行 JSON 后不再等待输入。
+
+        let core = Arc::clone(self);
+        let lid = login_id.clone();
+        let platform_owned = platform.to_string();
+        let account_name_owned = account_name.clone();
+        let fake = settings.fake_mode;
+        std::thread::spawn(move || {
+            core.login_thread(lid, child, platform_owned, account_name_owned, account_id, fake);
+        });
+        Ok(ticket)
+    }
+
+    pub fn login_status(&self, login_id: &str) -> AppResult<LoginTicket> {
+        self.login_ticket(login_id)
+    }
+
+    pub fn login_cancel(&self, login_id: &str) -> AppResult<LoginTicket> {
+        let ticket = self.login_ticket(login_id)?;
+        if matches!(ticket.status.as_str(), "success" | "failed" | "cancelled") {
+            return Ok(ticket);
+        }
+        let pid = self.login_pids.lock().unwrap().get(login_id).copied();
+        self.update_login(login_id, |t| {
+            t.status = "cancelled".into();
+            t.message = "已取消登录".into();
+        });
+        if let Some(pid) = pid {
+            terminate_process_group(pid);
+        }
+        self.login_ticket(login_id)
+    }
+
+    fn login_ticket(&self, login_id: &str) -> AppResult<LoginTicket> {
+        self.logins
+            .lock()
+            .unwrap()
+            .get(login_id)
+            .cloned()
+            .ok_or_else(|| AppError::Msg(format!("登录会话不存在：{login_id}")))
+    }
+
+    fn update_login<F: FnOnce(&mut LoginTicket)>(&self, login_id: &str, f: F) {
+        if let Some(ticket) = self.logins.lock().unwrap().get_mut(login_id) {
+            f(ticket);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn login_thread(
+        self: Arc<Self>,
+        login_id: String,
+        mut child: std::process::Child,
+        platform: String,
+        account_name: String,
+        account_id: String,
+        _fake: bool,
+    ) {
+        let stdout = child.stdout.take();
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                use std::io::{BufRead, BufReader};
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    eprintln!("[worker:login] {line}");
+                }
+            });
+        }
+
+        let mut final_event: Option<(bool, String, Option<Value>)> = None;
+        if let Some(stdout) = stdout {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev.get("event").and_then(|v| v.as_str()).unwrap_or("") {
+                    "qr" => {
+                        if let Some(b64) = ev.get("pngBase64").and_then(|v| v.as_str()) {
+                            let msg = ev
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("请使用手机 App 扫描二维码登录")
+                                .to_string();
+                            let data_url = format!("data:image/png;base64,{b64}");
+                            self.update_login(&login_id, |t| {
+                                if matches!(t.status.as_str(), "success" | "failed" | "cancelled") {
+                                    return;
+                                }
+                                t.status = "waiting_scan".into();
+                                t.qr_data_url = Some(data_url);
+                                t.message = msg;
+                                t.progress = 20;
+                            });
+                        }
+                    }
+                    "status" => {
+                        if let Some(msg) = ev.get("message").and_then(|v| v.as_str()) {
+                            let msg = msg.to_string();
+                            self.update_login(&login_id, |t| {
+                                if matches!(t.status.as_str(), "success" | "failed" | "cancelled") {
+                                    return;
+                                }
+                                t.message = msg;
+                            });
+                        }
+                    }
+                    "progress" => {
+                        let p = ev.get("progress").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let msg = ev.get("message").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        self.update_login(&login_id, |t| {
+                            if matches!(t.status.as_str(), "success" | "failed" | "cancelled") {
+                                return;
+                            }
+                            t.progress = p;
+                            if let Some(m) = msg {
+                                t.message = m;
+                            }
+                            if t.qr_data_url.is_some() && p >= 60 && t.status == "waiting_scan" {
+                                t.status = "scanned".into();
+                            }
+                        });
+                    }
+                    "result" => {
+                        let ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let message = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let data = ev.get("data").cloned();
+                        final_event = Some((ok, message, data));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let exit_status = child.wait().ok();
+        self.login_pids.lock().unwrap().remove(&login_id);
+        let cancelled = self
+            .logins
+            .lock()
+            .unwrap()
+            .get(&login_id)
+            .map(|t| t.status == "cancelled")
+            .unwrap_or(false);
+        if cancelled {
+            let _ = std::fs::remove_file(self.data_dir.join("cookies").join(relative_cookie_name(&platform, &account_name)));
+            return;
+        }
+        match final_event {
+            Some((true, message, data)) => {
+                let cookie_path = data
+                    .as_ref()
+                    .and_then(|d| d.get("accountFile"))
+                    .and_then(|v| v.as_str())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.data_dir.join("cookies").join(relative_cookie_name(&platform, &account_name)));
+                match self.ingest_cookie(&account_id, &platform, &account_name, &cookie_path) {
+                    Ok(()) => self.update_login(&login_id, |t| {
+                        t.status = "success".into();
+                        t.message = if message.is_empty() { "登录成功".into() } else { message };
+                        t.progress = 100;
+                        t.account_id = Some(account_id.clone());
+                    }),
+                    Err(e) => self.update_login(&login_id, |t| {
+                        t.status = "failed".into();
+                        t.message = format!("登录成功但 Cookie 加密保存失败：{e}");
+                    }),
+                }
+            }
+            Some((false, message, _)) => self.update_login(&login_id, |t| {
+                t.status = "failed".into();
+                t.message = if message.is_empty() { "登录失败".into() } else { message };
+            }),
+            None => {
+                let msg = match exit_status {
+                    Some(s) if !s.success() => format!("登录进程异常退出（{s}）"),
+                    _ => "登录进程已结束但未返回结果".to_string(),
+                };
+                self.update_login(&login_id, |t| {
+                    t.status = "failed".into();
+                    t.message = msg;
+                });
+            }
+        }
+    }
+
+    fn ingest_cookie(&self, account_id: &str, platform: &str, account_name: &str, cookie_path: &Path) -> AppResult<()> {
+        let bytes = std::fs::read(cookie_path).map_err(|e| AppError::Msg(format!("读取 Cookie 失败：{e}")))?;
+        let blob = crypto::encrypt(&self.master_key, &bytes)?;
+        let cookie_file = relative_cookie_name(platform, account_name);
+        {
+            let conn = self.db.lock().unwrap();
+            db::upsert_account(&conn, account_id, platform, account_name, account_name, &cookie_file, &blob)?;
+        }
+        let _ = std::fs::remove_file(cookie_path);
+        Ok(())
+    }
+
+    /// 把加密的 Cookie 解密到 0700/0600 临时文件，供 worker 使用；返回账号信息。
+    fn prepare_cookie_file(&self, account_id: &str) -> AppResult<(Account, Option<PathBuf>)> {
+        let (account, blob) = {
+            let conn = self.db.lock().unwrap();
+            db::get_account_with_blob(&conn, account_id)?
+                .ok_or_else(|| AppError::Msg(format!("账号不存在：{account_id}")))?
+        };
+        let Some(blob) = blob else {
+            return Ok((account, None));
+        };
+        let plaintext = crypto::decrypt(&self.master_key, &blob)?;
+        let dir = self.data_dir.join("cookies");
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let file_name = account
+            .cookie_file
+            .clone()
+            .unwrap_or_else(|| relative_cookie_name(&account.platform, &account.account_name));
+        let path = dir.join(&file_name);
+        std::fs::write(&path, plaintext)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok((account, Some(path)))
+    }
+
+    /// worker 可能刷新了 Cookie：如果明文文件存在则重新加密写回数据库并删除明文。
+    fn reseal_cookie(&self, account_id: &str) {
+        let cookie_file = {
+            let conn = self.db.lock().unwrap();
+            match db::get_account(&conn, account_id) {
+                Ok(Some(a)) => a.cookie_file,
+                _ => None,
+            }
+        };
+        let Some(name) = cookie_file else { return };
+        let path = self.data_dir.join("cookies").join(&name);
+        if !path.is_file() {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(blob) = crypto::encrypt(&self.master_key, &bytes) {
+                let conn = self.db.lock().unwrap();
+                let _ = db::update_cookie_blob(&conn, account_id, &name, &blob);
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn cleanup_cookie_file(&self, account_id: &str) {
+        let cookie_file = {
+            let conn = self.db.lock().unwrap();
+            match db::get_account(&conn, account_id) {
+                Ok(Some(a)) => a.cookie_file,
+                _ => None,
+            }
+        };
+        if let Some(name) = cookie_file {
+            let _ = std::fs::remove_file(self.data_dir.join("cookies").join(name));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Account check
+    // ------------------------------------------------------------------
+    pub async fn account_check(self: &Arc<Self>, account_id: &str) -> AppResult<Account> {
+        let settings = self.get_settings()?;
+        let (account, cookie_path) = self.prepare_cookie_file(account_id)?;
+        if cookie_path.is_none() {
+            {
+                let conn = self.db.lock().unwrap();
+                db::set_account_status(&conn, account_id, "invalid", Some(&db::now_iso()))?;
+            }
+            return self.get_account(account_id);
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::set_account_status(&conn, account_id, "checking", None)?;
+        }
+        let payload = json!({
+            "platform": account.platform,
+            "accountName": account.account_name,
+            "headless": settings.headless,
+        });
+        let outcome = self
+            .run_worker_json("check", &payload, &settings, Duration::from_secs(180))
+            .await;
+        self.reseal_cookie(account_id);
+        self.cleanup_cookie_file(account_id);
+        let ok = matches!(outcome, Ok((true, _, _)));
+        {
+            let conn = self.db.lock().unwrap();
+            db::set_account_status(&conn, account_id, if ok { "valid" } else { "invalid" }, Some(&db::now_iso()))?;
+        }
+        self.get_account(account_id)
+    }
+
+    // ------------------------------------------------------------------
+    // Publish / tasks
+    // ------------------------------------------------------------------
+    pub fn publish_submit(self: &Arc<Self>, req: PublishRequest) -> AppResult<PublishResult> {
+        let settings = self.get_settings()?;
+        if req.items.is_empty() {
+            return Err(AppError::Msg("请至少选择一个发布平台".into()));
+        }
+        let video = req.video_path.trim().to_string();
+        if video.is_empty() {
+            return Err(AppError::Msg("请选择要发布的视频文件".into()));
+        }
+        if !settings.fake_mode && !Path::new(&video).is_file() {
+            return Err(AppError::Msg(format!("视频文件不存在：{video}")));
+        }
+        let accounts = self.list_accounts()?;
+        let mut task_ids = Vec::new();
+
+        for (idx, item) in req.items.iter().enumerate() {
+            let platform = item.platform.as_str();
+            if !is_valid_platform(platform) {
+                return Err(AppError::Msg(format!("不支持的平台：{platform}")));
+            }
+            let label = platform_name(platform).unwrap_or(platform);
+            let account = accounts
+                .iter()
+                .find(|a| a.id == item.account_id)
+                .ok_or_else(|| AppError::Msg(format!("{label}：未选择有效账号，请先在账号管理添加账号")))?;
+            if account.platform != platform {
+                return Err(AppError::Msg(format!("{label}：账号与平台不匹配")));
+            }
+            if !account.has_cookie {
+                return Err(AppError::Msg(format!("{label}：账号「{}」尚未完成登录，请先扫码登录", account.account_name)));
+            }
+            if account.status == "invalid" {
+                return Err(AppError::Msg(format!("{label}：账号「{}」登录态已失效，请重新登录后再发布", account.account_name)));
+            }
+            let title = item.title.trim();
+            if title.is_empty() {
+                return Err(AppError::Msg(format!("{label}：标题不能为空")));
+            }
+            if let Some(limit) = title_limit(platform) {
+                if title.chars().count() > limit {
+                    return Err(AppError::Msg(format!(
+                        "{label}：标题最多 {limit} 个字（当前 {} 字）",
+                        title.chars().count()
+                    )));
+                }
+            }
+            let schedule = item.schedule.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if let Some(s) = &schedule {
+                if !supports_schedule(platform) {
+                    return Err(AppError::Msg(format!("{label}：当前版本暂不支持定时发布")));
+                }
+                chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
+                    .map_err(|_| AppError::Msg(format!("{label}：定时时间格式应为 YYYY-MM-DD HH:MM")))?;
+            }
+            for (field_label, p) in [
+                ("封面", &item.cover),
+                ("横版封面", &item.cover_landscape),
+                ("竖版封面", &item.cover_portrait),
+            ] {
+                if let Some(p) = p.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    let path = Path::new(p);
+                    if !settings.fake_mode && !path.is_file() {
+                        return Err(AppError::Msg(format!("{label}：{field_label}文件不存在：{p}")));
+                    }
+                    if platform == "weibo" && field_label == "封面" && path.is_file() {
+                        if let Ok(meta) = std::fs::metadata(path) {
+                            if meta.len() > 5 * 1024 * 1024 {
+                                return Err(AppError::Msg("微博：封面图片需小于 5MB".into()));
+                            }
+                        }
+                    }
+                }
+            }
+            let tags: Vec<String> = item
+                .tags
+                .iter()
+                .map(|t| t.trim().trim_start_matches('#').to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let payload = json!({
+                "platform": platform,
+                "accountId": account.id,
+                "accountName": account.account_name,
+                "videoPath": video,
+                "title": title,
+                "desc": item.desc.trim(),
+                "tags": tags,
+                "schedule": schedule,
+                "cover": clean_opt(&item.cover),
+                "coverPortrait": clean_opt(&item.cover_portrait),
+                "coverLandscape": clean_opt(&item.cover_landscape),
+                "collection": clean_opt(&item.collection),
+                "shortTitle": clean_opt(&item.short_title),
+                "category": clean_opt(&item.category),
+                "declaration": clean_opt(&item.declaration),
+                "draft": item.draft,
+                "clientIndex": idx,
+            });
+            let task = {
+                let conn = self.db.lock().unwrap();
+                db::create_task(&conn, platform, &account.id, &account.account_name, title, &payload.to_string())?
+            };
+            task_ids.push(task.id.clone());
+            if req.auto_start {
+                self.spawn_task(task.id);
+            }
+        }
+        Ok(PublishResult { task_ids })
+    }
+
+    pub fn spawn_task(self: &Arc<Self>, task_id: String) {
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            core.run_task(task_id).await;
+        });
+    }
+
+    async fn run_task(self: Arc<Self>, task_id: String) {
+        let _gate = self.publish_gate.lock().await;
+        let task = {
+            let conn = self.db.lock().unwrap();
+            match db::get_task(&conn, &task_id) {
+                Ok(Some(t)) => t,
+                _ => return,
+            }
+        };
+        if task.status != "queued" {
+            return;
+        }
+        let settings = match self.get_settings() {
+            Ok(s) => s,
+            Err(e) => {
+                self.fail_task(&task_id, Some(0), &format!("读取设置失败：{e}"));
+                return;
+            }
+        };
+        let (_account, cookie_path) = match self.prepare_cookie_file(&task.account_id) {
+            Ok((a, Some(p))) => (a, p),
+            Ok((_, None)) => {
+                self.fail_task(&task_id, Some(0), "账号未登录或 Cookie 缺失，请重新扫码登录");
+                return;
+            }
+            Err(e) => {
+                self.fail_task(&task_id, Some(0), &format!("准备登录态失败：{e}"));
+                return;
+            }
+        };
+        let _ = cookie_path;
+        {
+            let conn = self.db.lock().unwrap();
+            let _ = db::update_task(&conn, &task_id, Some("running"), Some(5), Some("正在启动自动化 worker…"), None);
+        }
+
+        let payload = task.payload.clone().unwrap_or(Value::Null);
+        let mut cmd = self.worker.tokio_command("publish", &self.data_dir, settings.fake_mode);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.reseal_cookie(&task.account_id);
+                self.fail_task(&task_id, Some(5), &format!("无法启动 worker：{e}"));
+                return;
+            }
+        };
+        if let Some(pid) = child.id() {
+            self.running_pids.lock().unwrap().insert(task_id.clone(), pid);
+        }
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(format!("{payload}\n").as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
+        let stdout = match child.stdout.take() {
+            Some(s) => s,
+            None => {
+                self.running_pids.lock().unwrap().remove(&task_id);
+                self.reseal_cookie(&task.account_id);
+                self.fail_task(&task_id, Some(5), "worker stdout 不可用");
+                return;
+            }
+        };
+        let mut lines = BufReader::new(stdout).lines();
+        let mut final_event: Option<(bool, String, Option<Value>)> = None;
+        let read_fut = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev.get("event").and_then(|v| v.as_str()).unwrap_or("") {
+                    "progress" => {
+                        let p = ev.get("progress").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 100);
+                        let msg = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let conn = self.db.lock().unwrap();
+                        let _ = db::update_task(&conn, &task_id, Some("running"), Some(p), Some(&msg), None);
+                    }
+                    "status" => {
+                        let msg = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let conn = self.db.lock().unwrap();
+                        let _ = db::update_task(&conn, &task_id, None, None, Some(&msg), None);
+                    }
+                    "result" => {
+                        let ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let message = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let data = ev.get("data").cloned();
+                        final_event = Some((ok, message, data));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let timed_out = tokio::time::timeout(Duration::from_secs(30 * 60), read_fut).await.is_err();
+        let exit_status = if timed_out {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            None
+        } else {
+            child.wait().await.ok()
+        };
+        self.running_pids.lock().unwrap().remove(&task_id);
+        self.reseal_cookie(&task.account_id);
+        self.cleanup_cookie_file(&task.account_id);
+
+        let cancelled = {
+            let conn = self.db.lock().unwrap();
+            db::get_task_status(&conn, &task_id).ok().flatten().as_deref() == Some("cancelled")
+        };
+        if timed_out {
+            if !cancelled {
+                self.fail_task(&task_id, None, "worker 执行超时（30 分钟）");
+            }
+            return;
+        }
+        match final_event {
+            Some((true, message, data)) => {
+                let result_json = data.unwrap_or(Value::Null).to_string();
+                let conn = self.db.lock().unwrap();
+                let _ = db::update_task(
+                    &conn,
+                    &task_id,
+                    Some("success"),
+                    Some(100),
+                    Some(if message.is_empty() { "发布完成" } else { &message }),
+                    Some(&result_json),
+                );
+            }
+            Some((false, message, data)) => {
+                if !cancelled {
+                    let result_json = data.unwrap_or(Value::Null).to_string();
+                    let msg = if message.is_empty() { "发布失败".to_string() } else { message };
+                    let conn = self.db.lock().unwrap();
+                    let _ = db::update_task(&conn, &task_id, Some("failed"), None, Some(&msg), Some(&result_json));
+                }
+            }
+            None => {
+                if !cancelled {
+                    let msg = match exit_status {
+                        Some(s) if !s.success() => format!("worker 异常退出（{s}）"),
+                        _ => "worker 未返回结果".to_string(),
+                    };
+                    self.fail_task(&task_id, None, &msg);
+                }
+            }
+        }
+    }
+
+    fn fail_task(&self, task_id: &str, progress: Option<i64>, message: &str) {
+        let conn = self.db.lock().unwrap();
+        let _ = db::update_task(&conn, task_id, Some("failed"), progress, Some(message), None);
+    }
+
+    pub fn task_list(&self, limit: Option<i64>) -> AppResult<Vec<Task>> {
+        let conn = self.db.lock().unwrap();
+        db::list_tasks(&conn, limit.unwrap_or(50))
+    }
+
+    pub fn history_list(&self, limit: Option<i64>) -> AppResult<Vec<Task>> {
+        let conn = self.db.lock().unwrap();
+        db::list_history(&conn, limit.unwrap_or(100))
+    }
+
+    pub fn task_get(&self, id: &str) -> AppResult<Task> {
+        let conn = self.db.lock().unwrap();
+        db::get_task(&conn, id)?.ok_or_else(|| AppError::Msg(format!("任务不存在：{id}")))
+    }
+
+    pub fn task_cancel(&self, id: &str) -> AppResult<Task> {
+        let task = self.task_get(id)?;
+        if matches!(task.status.as_str(), "success" | "failed" | "cancelled") {
+            return Ok(task);
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::update_task(&conn, id, Some("cancelled"), None, Some("已手动取消"), None)?;
+        }
+        if let Some(pid) = self.running_pids.lock().unwrap().get(id).copied() {
+            terminate_process_group(pid);
+        }
+        self.task_get(id)
+    }
+
+    pub fn task_retry(self: &Arc<Self>, id: &str) -> AppResult<Task> {
+        let task = self.task_get(id)?;
+        if matches!(task.status.as_str(), "queued" | "running") {
+            return Err(AppError::Msg("任务正在进行中，不能重试".into()));
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::reset_task_for_retry(&conn, id)?;
+        }
+        self.spawn_task(id.to_string());
+        self.task_get(id)
+    }
+
+    // ------------------------------------------------------------------
+    // Worker diagnostics
+    // ------------------------------------------------------------------
+    pub async fn worker_ping(&self) -> AppResult<Value> {
+        let settings = self.get_settings()?;
+        let (ok, message, data) = self
+            .run_worker_json("ping", &json!({}), &settings, Duration::from_secs(30))
+            .await?;
+        if ok {
+            Ok(data.unwrap_or_else(|| json!({})))
+        } else {
+            Err(AppError::Msg(format!("worker 自检失败：{message}")))
+        }
+    }
+
+    async fn run_worker_json(
+        &self,
+        method: &str,
+        payload: &Value,
+        settings: &Settings,
+        timeout: Duration,
+    ) -> AppResult<(bool, String, Option<Value>)> {
+        let mut cmd = self.worker.tokio_command(method, &self.data_dir, settings.fake_mode);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AppError::Msg(format!("无法启动 worker：{e}（{}）", self.worker.python.display())))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(format!("{payload}\n").as_bytes()).await?;
+            let _ = stdin.flush().await;
+        }
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Msg("worker stdout 不可用".into()))?;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut final_event: Option<(bool, String, Option<Value>)> = None;
+        let read_fut = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                if ev.get("event").and_then(|v| v.as_str()) == Some("result") {
+                    let ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let message = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let data = ev.get("data").cloned();
+                    final_event = Some((ok, message, data));
+                    break;
+                }
+            }
+        };
+        match tokio::time::timeout(timeout, read_fut).await {
+            Ok(()) => {
+                let _ = child.wait().await;
+                final_event.ok_or_else(|| AppError::Msg("worker 未返回结果".into()))
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(AppError::Msg("worker 执行超时".into()))
+            }
+        }
+    }
+
+    pub fn app_info(&self) -> Value {
+        let upstream_commit = self
+            .worker
+            .project_root
+            .as_ref()
+            .map(|r| r.join("worker/upstream/UPSTREAM_COMMIT"))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "dataDir": self.data_dir.to_string_lossy(),
+            "worker": {
+                "python": self.worker.python.to_string_lossy(),
+                "script": self.worker.script.to_string_lossy(),
+                "upstreamDir": self.worker.upstream_dir.to_string_lossy(),
+                "browsersPath": self.worker.browsers_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+                "upstreamCommit": upstream_commit,
+            },
+            "mcp": {
+                "command": std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+                "args": ["--mcp"],
+                "env": { "VIDEO_PUBLISHER_DATA_DIR": self.data_dir.to_string_lossy() }
+            }
+        })
+    }
+
+    pub fn worker_config(&self) -> WorkerConfig {
+        self.worker.clone()
+    }
+
+    // ------------------------------------------------------------------
+    // Drafts
+    // ------------------------------------------------------------------
+    pub fn list_drafts(&self) -> AppResult<Vec<Draft>> {
+        let conn = self.db.lock().unwrap();
+        db::list_drafts(&conn)
+    }
+
+    pub fn save_draft(&self, input: DraftInput) -> AppResult<Draft> {
+        let conn = self.db.lock().unwrap();
+        db::save_draft(&conn, &input)
+    }
+
+    pub fn delete_draft(&self, id: &str) -> AppResult<()> {
+        let conn = self.db.lock().unwrap();
+        db::delete_draft(&conn, id)
+    }
+}
+
+fn sanitize_account_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect()
+}
+
+fn relative_cookie_name(platform: &str, account_name: &str) -> String {
+    format!("{platform}_{}.json", sanitize_account_name(account_name))
+}
+
+fn clean_opt(value: &Option<String>) -> Option<String> {
+    value
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn wait_login(core: &Arc<Core>, id: &str) -> LoginTicket {
+        for _ in 0..150 {
+            let t = core.login_status(id).unwrap();
+            if matches!(t.status.as_str(), "success" | "failed" | "cancelled") {
+                return t;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("login timeout: {:?}", core.login_status(id));
+    }
+
+    async fn wait_task(core: &Arc<Core>, id: &str) -> Task {
+        for _ in 0..200 {
+            let t = core.task_get(id).unwrap();
+            if matches!(t.status.as_str(), "success" | "failed" | "cancelled") {
+                return t;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("task timeout: {:?}", core.task_get(id));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_login_publish_cancel_and_validation_flow() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-core-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        core.update_settings(Settings {
+            fake_mode: true,
+            headless: true,
+            max_history: 50,
+        })
+        .unwrap();
+
+        let ticket = core.login_start("douyin", Some("tester".into())).unwrap();
+        let done = wait_login(&core, &ticket.login_id).await;
+        assert_eq!(done.status, "success", "login failed: {done:?}");
+        assert!(done
+            .qr_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/png;base64,"));
+
+        let accounts = core.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].platform, "douyin");
+        assert!(accounts[0].has_cookie);
+        assert_eq!(accounts[0].status, "valid");
+        let cookie_file = accounts[0].cookie_file.clone().unwrap();
+        // 登录完成后明文 Cookie 必须已加密入库并删除
+        assert!(!dir.join("cookies").join(&cookie_file).exists());
+
+        let checked = core.account_check(&accounts[0].id).await.unwrap();
+        assert_eq!(checked.status, "valid");
+
+        // 校验：标题超长
+        let bad = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "douyin".into(),
+                account_id: accounts[0].id.clone(),
+                title: "超长标题".repeat(10),
+                ..Default::default()
+            }],
+        };
+        assert!(core.publish_submit(bad).is_err());
+
+        // 校验：账号与平台不匹配
+        let mismatch = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "weibo".into(),
+                account_id: accounts[0].id.clone(),
+                title: "标题".into(),
+                ..Default::default()
+            }],
+        };
+        assert!(core.publish_submit(mismatch).is_err());
+
+        // 校验：微博不支持定时
+        let schedule = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            items: vec![PublishItem {
+                platform: "douyin".into(),
+                account_id: accounts[0].id.clone(),
+                title: "标题".into(),
+                schedule: Some("不是时间".into()),
+                ..Default::default()
+            }],
+        };
+        assert!(core.publish_submit(schedule).is_err());
+
+        // 正常提交（演练模式，后台任务队列由 worker 执行）
+        let req = PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: true,
+            items: vec![PublishItem {
+                platform: "douyin".into(),
+                account_id: accounts[0].id.clone(),
+                title: "测试视频".into(),
+                desc: "简介".into(),
+                tags: vec!["生活".into(), "测试".into()],
+                ..Default::default()
+            }],
+        };
+        let res = core.publish_submit(req).unwrap();
+        assert_eq!(res.task_ids.len(), 1);
+        let task = wait_task(&core, &res.task_ids[0]).await;
+        assert_eq!(task.status, "success", "task failed: {task:?}");
+        assert_eq!(task.progress, 100);
+        assert!(task.message.contains("演练"));
+        assert!(!dir.join("cookies").join(&cookie_file).exists());
+
+        let history = core.history_list(Some(10)).unwrap();
+        assert_eq!(history.len(), 1);
+        let cancelled = core.task_cancel(&task.id).unwrap();
+        assert_eq!(cancelled.status, "success");
+
+        core.delete_account(&accounts[0].id).unwrap();
+        assert!(core.list_accounts().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

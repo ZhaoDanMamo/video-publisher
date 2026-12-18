@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Video Publisher 自动化 worker。
+
+无界面、无网络监听。一次调用处理一个操作，通过 stdout 输出 JSON Lines 事件。
+真实模式复用 social-auto-upload 主线的四平台上传实现（patchright）。
+演练模式（--fake / VIDEO_PUBLISHER_FAKE=1）不访问任何平台，用于验证链路。
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+import shutil
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+# ---------------------------------------------------------------------------
+# 协议输出：拿到真实 stdout 的副本，然后把 fd 1 重定向到 stderr，
+# 这样上游库里的 print / 日志不会污染 JSON Lines 协议。
+# ---------------------------------------------------------------------------
+_PROTO_FD = os.dup(1)
+_PROTO_OUT = os.fdopen(_PROTO_FD, "w", encoding="utf-8", buffering=1)
+os.dup2(2, 1)
+# 同步替换 Python 层的 sys.stdout，确保 print() 走 stderr。
+sys.stdout = sys.stderr
+
+WORKER_DIR = Path(__file__).resolve().parent
+DEFAULT_UPSTREAM_DIR = WORKER_DIR / "upstream" / "social-auto-upload"
+UPSTREAM_DIR = Path(os.environ.get("VIDEO_PUBLISHER_UPSTREAM_DIR", str(DEFAULT_UPSTREAM_DIR))).resolve()
+DATA_DIR = Path(os.environ.get("VIDEO_PUBLISHER_DATA_DIR", str(UPSTREAM_DIR / ".data"))).resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+(DATA_DIR / "cookies").mkdir(parents=True, exist_ok=True)
+
+PLATFORM_LABELS = {
+    "douyin": "抖音",
+    "kuaishou": "快手",
+    "tencent": "视频号",
+    "weibo": "微博",
+}
+
+
+def emit(event: dict[str, Any]) -> None:
+    _PROTO_OUT.write(json.dumps(event, ensure_ascii=False) + "\n")
+    _PROTO_OUT.flush()
+
+
+def emit_status(message: str) -> None:
+    emit({"event": "status", "message": message})
+
+
+def emit_progress(progress: int, message: str | None = None) -> None:
+    payload: dict[str, Any] = {"event": "progress", "progress": max(0, min(100, int(progress)))}
+    if message:
+        payload["message"] = message
+    emit(payload)
+
+
+def emit_result(ok: bool, message: str, data: dict[str, Any] | None = None) -> None:
+    payload: dict[str, Any] = {"event": "result", "ok": bool(ok), "message": message}
+    if data is not None:
+        payload["data"] = data
+    emit(payload)
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def account_cookie_file(platform: str, account_name: str) -> Path:
+    safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in account_name)
+    return DATA_DIR / "cookies" / f"{platform}_{safe_name}.json"
+
+
+def upstream_commit() -> str:
+    for candidate in (WORKER_DIR / "upstream" / "UPSTREAM_COMMIT", UPSTREAM_DIR / ".upstream_commit"):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    try:
+        import subprocess
+
+        return subprocess.check_output(
+            ["git", "-C", str(UPSTREAM_DIR), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+def ensure_upstream_on_path() -> None:
+    if str(UPSTREAM_DIR) not in sys.path:
+        sys.path.insert(0, str(UPSTREAM_DIR))
+    os.environ.setdefault("VIDEO_PUBLISHER_DATA_DIR", str(DATA_DIR))
+    # 上游 conf.py 从环境变量读取 BASE_DIR；在 import 之前设置。
+    os.environ["VIDEO_PUBLISHER_DATA_DIR"] = str(DATA_DIR)
+
+
+# ---------------------------------------------------------------------------
+# 演练模式（fake）
+# ---------------------------------------------------------------------------
+def _fake_qr_png(platform: str, account_name: str) -> bytes:
+    """生成一张可展示的占位二维码 PNG（仅用于演练模式）。"""
+    try:
+        import segno  # type: ignore
+
+        qr = segno.make(f"videopublisher://fake-login/{platform}/{account_name}", error="m")
+        out = DATA_DIR / "qrcodes"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"fake_{platform}_{int(time.time())}.png"
+        qr.save(str(path), scale=6, border=2)
+        return path.read_bytes()
+    except Exception:
+        # 极端兜底：生成 1x1 像素 PNG。
+        return base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5lH1sAAAAASUVORK5CYII="
+        )
+
+
+async def _fake_login(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    label = PLATFORM_LABELS.get(platform, platform)
+    emit_status(f"[演练模式] 正在打开{label}登录页…")
+    await asyncio.sleep(0.35)
+    png = _fake_qr_png(platform, account_name)
+    emit({
+        "event": "qr",
+        "pngBase64": base64.b64encode(png).decode("ascii"),
+        "message": f"[演练模式] 请使用{label}扫描二维码（不会真正登录）",
+    })
+    for i, msg in enumerate(("等待扫码…", "已扫码，等待确认…", "登录成功（演练）")):
+        await asyncio.sleep(0.7)
+        emit_status(msg)
+        emit_progress(30 + i * 30, msg)
+    cookie_file = account_cookie_file(platform, account_name)
+    cookie_file.write_text(
+        json.dumps(
+            {
+                "fake": True,
+                "platform": platform,
+                "account": account_name,
+                "createdAt": now_iso(),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(cookie_file, 0o600)
+    emit_result(True, f"{label} 登录成功（演练模式）", {"accountFile": str(cookie_file), "fake": True, "platform": platform})
+
+
+async def _fake_check(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    cookie_file = account_cookie_file(platform, account_name)
+    if cookie_file.is_file():
+        emit_result(True, "登录态有效（演练模式）", {"valid": True, "fake": True})
+    else:
+        emit_result(False, "Cookie 不存在或已失效，请重新扫码登录", {"valid": False, "fake": True})
+
+
+async def _fake_publish(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    title = req.get("title") or ""
+    cookie_file = account_cookie_file(platform, account_name)
+    if not cookie_file.is_file():
+        emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
+        return
+    steps = [
+        (15, "启动浏览器（演练）"),
+        (40, "上传视频文件（演练）"),
+        (70, "填写标题、简介与话题（演练）"),
+        (90, "校验发布参数（演练）"),
+    ]
+    for progress, message in steps:
+        await asyncio.sleep(0.35)
+        emit_progress(progress, message)
+    await asyncio.sleep(0.35)
+    emit_result(
+        True,
+        "发布成功（演练模式，未提交到真实平台）",
+        {
+            "fake": True,
+            "platform": platform,
+            "account": account_name,
+            "title": title,
+            "submittedAt": now_iso(),
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# 真实模式：social-auto-upload 主线
+# ---------------------------------------------------------------------------
+def _upstream_setup(platform: str):
+    ensure_upstream_on_path()
+    if platform == "douyin":
+        from uploader.douyin_uploader.main import douyin_setup as setup
+
+        return setup
+    if platform == "kuaishou":
+        from uploader.ks_uploader.main import ks_setup as setup
+
+        return setup
+    if platform == "tencent":
+        from uploader.tencent_uploader.main import tencent_setup as setup
+
+        return setup
+    if platform == "weibo":
+        from uploader.weibo_uploader.main import weibo_setup as setup
+
+        return setup
+    raise ValueError(f"Unsupported platform: {platform}")
+
+
+async def _real_login(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    headless = bool(req.get("headless", True))
+    label = PLATFORM_LABELS.get(platform, platform)
+    cookie_file = account_cookie_file(platform, account_name)
+    setup = _upstream_setup(platform)
+
+    def on_qr(payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        b64: str | None = None
+        data_url = payload.get("image_data_url") or payload.get("imageDataUrl") or ""
+        if isinstance(data_url, str) and data_url.startswith("data:image") and "," in data_url:
+            b64 = data_url.split(",", 1)[1]
+        if not b64:
+            image_path = payload.get("image_path") or payload.get("imagePath") or payload.get("path")
+            if image_path and Path(str(image_path)).is_file():
+                try:
+                    b64 = base64.b64encode(Path(str(image_path)).read_bytes()).decode("ascii")
+                except OSError:
+                    b64 = None
+        if b64:
+            emit({
+                "event": "qr",
+                "pngBase64": b64,
+                "message": f"请使用{label} App 扫描二维码登录",
+            })
+
+    emit_status(f"正在打开{label}登录页，请稍候…")
+    result = await setup(
+        str(cookie_file),
+        handle=True,
+        return_detail=True,
+        qrcode_callback=on_qr,
+        headless=headless,
+    )
+    if isinstance(result, dict):
+        ok = bool(result.get("success"))
+        message = str(result.get("message") or result.get("status") or ("登录成功" if ok else "登录失败"))
+        data = {
+            "accountFile": str(result.get("account_file") or cookie_file),
+            "status": result.get("status"),
+            "fake": False,
+            "platform": platform,
+        }
+    else:
+        ok = bool(result)
+        message = "登录成功" if ok else "登录未完成或已超时"
+        data = {"accountFile": str(cookie_file), "fake": False, "platform": platform}
+    emit_result(ok, message, data)
+
+
+async def _real_check(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    cookie_file = account_cookie_file(platform, account_name)
+    if not cookie_file.is_file():
+        emit_result(False, "Cookie 不存在，请先扫码登录", {"valid": False})
+        return
+    setup = _upstream_setup(platform)
+    emit_status("正在校验登录态…")
+    valid = await setup(str(cookie_file), handle=False)
+    emit_result(bool(valid), "登录态有效" if valid else "登录态已失效，请重新登录", {"valid": bool(valid)})
+
+
+def _parse_schedule(value: Any) -> datetime | int:
+    if not value:
+        return 0
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    if not text:
+        return 0
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    raise ValueError(f"定时时间格式无效：{value}（应为 YYYY-MM-DD HH:MM）")
+
+
+def _patch_account_resolver(platform: str) -> None:
+    """让上游 `sau_commands.<platform>` 从应用数据目录读取 Cookie 文件，
+    而不是默认的 `upstream/cookies/`（BASE_DIR 需要保留为上游根目录以加载 stealth.min.js 等静态资源）。
+    """
+    import sau_commands.arguments as args_mod
+
+    def resolver(p: str, account_name: str) -> Path:
+        path = account_cookie_file(p, account_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    args_mod.resolve_account_file = resolver  # type: ignore[assignment]
+    module = sys.modules.get(f"sau_commands.{platform}")
+    if module is not None:
+        module.resolve_account_file = resolver  # type: ignore[attr-defined]
+    else:
+        raise RuntimeError(f"sau_commands.{platform} not imported")
+
+
+async def _real_publish(req: dict[str, Any]) -> None:
+    platform = req["platform"]
+    account_name = req["accountName"]
+    headless = bool(req.get("headless", True))
+    label = PLATFORM_LABELS.get(platform, platform)
+    cookie_file = account_cookie_file(platform, account_name)
+    video_path = Path(str(req.get("videoPath") or ""))
+    if not video_path.is_file():
+        emit_result(False, f"视频文件不存在：{video_path}")
+        return
+    if not cookie_file.is_file():
+        emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
+        return
+
+    ensure_upstream_on_path()
+    title = str(req.get("title") or "")
+    description = str(req.get("desc") or "")
+    tags = [str(t) for t in (req.get("tags") or []) if str(t).strip()]
+    schedule = _parse_schedule(req.get("schedule"))
+
+    def _opt_path(key: str) -> Path | None:
+        value = req.get(key)
+        return Path(str(value)) if value else None
+
+    emit_progress(10, "启动浏览器")
+    if platform == "douyin":
+        from sau_commands.douyin import DouyinVideoUploadRequest, upload_video
+        from uploader.douyin_uploader.main import (
+            DOUYIN_PUBLISH_STRATEGY_IMMEDIATE,
+            DOUYIN_PUBLISH_STRATEGY_SCHEDULED,
+        )
+
+        _patch_account_resolver("douyin")
+        strategy = DOUYIN_PUBLISH_STRATEGY_SCHEDULED if schedule else DOUYIN_PUBLISH_STRATEGY_IMMEDIATE
+        request = DouyinVideoUploadRequest(
+            account_name=account_name,
+            video_file=video_path,
+            title=title,
+            description=description,
+            tags=tags,
+            publish_date=schedule,
+            thumbnail_file=_opt_path("cover"),
+            thumbnail_landscape_file=_opt_path("coverLandscape"),
+            thumbnail_portrait_file=_opt_path("coverPortrait"),
+            publish_strategy=strategy,
+            debug=False,
+            headless=headless,
+            declaration=req.get("declaration") or None,
+            collection_name=req.get("collection") or None,
+        )
+        emit_progress(40, f"正在上传视频到{label}")
+        await upload_video(request)
+    elif platform == "kuaishou":
+        from sau_commands.kuaishou import KuaishouVideoUploadRequest, upload_kuaishou_video
+        from uploader.ks_uploader.main import (
+            KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE,
+            KUAISHOU_PUBLISH_STRATEGY_SCHEDULED,
+        )
+
+        _patch_account_resolver("kuaishou")
+        strategy = KUAISHOU_PUBLISH_STRATEGY_SCHEDULED if schedule else KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE
+        request = KuaishouVideoUploadRequest(
+            account_name=account_name,
+            video_file=video_path,
+            title=title,
+            description=description,
+            tags=tags,
+            publish_date=schedule,
+            thumbnail_file=_opt_path("cover") or _opt_path("coverPortrait"),
+            publish_strategy=strategy,
+            debug=False,
+            headless=headless,
+            collection_name=req.get("collection") or None,
+        )
+        emit_progress(40, f"正在上传视频到{label}")
+        await upload_kuaishou_video(request)
+    elif platform == "tencent":
+        from sau_commands.tencent import TencentVideoUploadRequest, upload_tencent_video
+        from uploader.tencent_uploader.main import (
+            TENCENT_PUBLISH_STRATEGY_IMMEDIATE,
+            TENCENT_PUBLISH_STRATEGY_SCHEDULED,
+        )
+
+        _patch_account_resolver("tencent")
+        strategy = TENCENT_PUBLISH_STRATEGY_SCHEDULED if schedule else TENCENT_PUBLISH_STRATEGY_IMMEDIATE
+        request = TencentVideoUploadRequest(
+            account_name=account_name,
+            video_file=video_path,
+            title=title,
+            description=description,
+            tags=tags,
+            publish_date=schedule,
+            thumbnail_file=_opt_path("cover"),
+            thumbnail_landscape_file=_opt_path("coverLandscape"),
+            thumbnail_portrait_file=_opt_path("coverPortrait"),
+            short_title=req.get("shortTitle") or None,
+            category=req.get("category") or None,
+            is_draft=bool(req.get("draft", False)),
+            publish_strategy=strategy,
+            debug=False,
+            headless=headless,
+            collection_name=req.get("collection") or None,
+        )
+        emit_progress(40, f"正在上传视频到{label}")
+        await upload_tencent_video(request)
+    elif platform == "weibo":
+        from sau_commands.weibo import WeiboVideoUploadRequest, upload_weibo_video
+
+        _patch_account_resolver("weibo")
+        request = WeiboVideoUploadRequest(
+            account_name=account_name,
+            video_file=video_path,
+            title=title,
+            description=description,
+            tags=tags,
+            thumbnail_file=_opt_path("cover") or _opt_path("coverPortrait"),
+            collection_name=req.get("collection") or None,
+            debug=False,
+            headless=headless,
+        )
+        emit_progress(40, f"正在上传视频到{label}")
+        await upload_weibo_video(request)
+    else:
+        raise ValueError(f"Unsupported platform: {platform}")
+
+    emit_progress(100, "发布完成")
+    emit_result(
+        True,
+        f"{label} 发布完成",
+        {
+            "fake": False,
+            "platform": platform,
+            "account": account_name,
+            "title": title,
+            "submittedAt": now_iso(),
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+async def run_ping(req: dict[str, Any], fake: bool) -> None:
+    info: dict[str, Any] = {
+        "worker": "python",
+        "python": sys.version.split()[0],
+        "fake": fake,
+        "dataDir": str(DATA_DIR),
+        "upstreamDir": str(UPSTREAM_DIR),
+        "upstreamCommit": upstream_commit(),
+    }
+    if not fake:
+        try:
+            import patchright  # noqa: F401
+
+            info["patchright"] = "ok"
+        except Exception as exc:  # pragma: no cover - 环境诊断
+            info["patchright"] = f"error: {exc}"
+        info["browsersPath"] = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+        info["upstreamReady"] = (UPSTREAM_DIR / "sau_cli.py").is_file() and (UPSTREAM_DIR / "conf.py").is_file()
+    emit_result(True, "worker ok", info)
+
+
+async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
+    if method == "ping":
+        await run_ping(req, fake)
+        return
+    if fake:
+        if method == "login":
+            await _fake_login(req)
+        elif method == "check":
+            await _fake_check(req)
+        elif method == "publish":
+            await _fake_publish(req)
+        else:
+            emit_result(False, f"未知操作：{method}")
+        return
+    if method == "login":
+        await _real_login(req)
+    elif method == "check":
+        await _real_check(req)
+    elif method == "publish":
+        # 抖音短信二次验证：上游从 BASE_DIR/verify_code.txt 读取验证码；
+        # 应用数据目录中的 verify_code.txt 在发布期间桥接过去，结束后清理。
+        verify_src = DATA_DIR / "verify_code.txt"
+        verify_dst = UPSTREAM_DIR / "verify_code.txt"
+        copied = False
+        if verify_src.is_file():
+            shutil.copyfile(verify_src, verify_dst)
+            copied = True
+        try:
+            await _real_publish(req)
+        finally:
+            if copied:
+                try:
+                    verify_dst.unlink()
+                except OSError:
+                    pass
+    else:
+        emit_result(False, f"未知操作：{method}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Video Publisher automation worker")
+    parser.add_argument("method", choices=["ping", "login", "check", "publish"])
+    parser.add_argument("--fake", action="store_true", help="演练模式：不访问真实平台")
+    args = parser.parse_args(argv)
+    fake = args.fake or os.environ.get("VIDEO_PUBLISHER_FAKE") == "1"
+
+    raw = sys.stdin.readline()
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as exc:
+        emit_result(False, f"请求 JSON 解析失败：{exc}")
+        return 0
+    if not isinstance(req, dict):
+        emit_result(False, "请求必须是 JSON 对象")
+        return 0
+
+    try:
+        asyncio.run(dispatch(args.method, req, fake))
+    except Exception as exc:  # noqa: BLE001
+        tb = traceback.format_exc(limit=4)
+        sys.stderr.write(tb + "\n")
+        emit_result(False, f"{type(exc).__name__}: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

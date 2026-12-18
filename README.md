@@ -1,0 +1,181 @@
+# 融媒发布台（video-publisher）
+
+面向内容创作者的多平台视频发布桌面工具。第一版只做 **抖音 / 快手 / 视频号 / 微博** 的视频发布，并提供面向 Agent 的 **MCP** 服务。
+
+- 目标平台：**macOS 本地版（Apple Silicon）**，Windows 版本后续再迁移。
+- 当前状态：**v0.1.0-dev（M0 + 首个可运行纵向切片）**，可在本机运行并完成演练模式全流程；真实平台登录/发布**尚未实发验证**。
+
+## 技术栈
+
+| 层 | 选型 |
+|---|---|
+| 桌面壳 | Tauri 2.13（Rust，macOS WKWebView） |
+| 前端 | Leptos 0.8（CSR，Rust → WASM）+ Trunk 0.22 + 手写 CSS；无 Vue / 无 JS 业务代码 / 不需要 Node |
+| 本地核心 | Rust：tokio、rusqlite（bundled SQLite, WAL）、serde、tracing |
+| 账号安全 | Cookie 使用 AES-256-GCM 加密保存；主密钥优先 macOS Keychain（未签名 CLI 可用 0600 文件兜底） |
+| MCP | 官方 `rmcp` 3.16（stdio；8 个工具） |
+| 自动化 | Python 3.12 worker + patchright Chromium（无界面、无 HTTP 端口）+ `social-auto-upload` 主线（固定 commit `ea11309`） |
+
+明确**不使用**：Go / MyGo、Vue、Flask、Node 运行时、Electron、QianFan-Sync 代码库、CloakBrowser。
+
+## 项目隔离（全部只在新项目目录内）
+
+项目根目录：`/Users/yangyang/workspace/video-publisher`。以下内容都由 `scripts/setup.sh` 安装到项目内部，不修改全局环境变量、不装全局包、不写全局缓存：
+
+| 路径 | 内容 |
+|---|---|
+| `.toolchain/rustup`、`.toolchain/cargo` | 项目内 Rust 工具链（rustc/cargo 1.100.1）与 crates 缓存 |
+| `.toolchain/python`、`.venv` | uv 安装的独立 Python 3.12.16 与项目虚拟环境 |
+| `.toolchain/browsers` | patchright Chromium / headless shell（约 500MB） |
+| `.toolchain/wasm-bindgen` | wasm-bindgen-cli 0.2.130（Trunk 使用） |
+| `.toolchain/bin` | trunk、tauri-cli、uv 可执行文件 |
+| `.cache/cargo-target` | Cargo 编译产物（`.cargo/config.toml` 指定） |
+| `.cache/uv`、`.cache/pip` | Python 下载缓存 |
+| `.cache/home` | 构建前端时临时 `HOME`，把 Trunk 工具缓存也限制在项目内 |
+| `worker/upstream/social-auto-upload` | 固定 commit 的自动化内核（不入库，由 setup 克隆） |
+| `.cache/dev-data` | 隔离开发数据目录：SQLite、Cookie 密文、主密钥、二维码临时文件、`app.db` |
+
+**默认数据目录规则**：应用启动时自动向上查找 `worker/worker.py` 定位项目根；只要可执行文件在项目内，数据默认写入 `<项目>/.cache/dev-data`。只有未来独立分发、可执行文件脱离项目时，才回退到 `~/Library/Application Support/com.videopublisher.app`。也可用 `VIDEO_PUBLISHER_DATA_DIR` 显式覆盖。
+
+启动隔离环境：
+
+```bash
+cd /Users/yangyang/workspace/video-publisher
+source scripts/env.sh
+```
+
+环境变量（`RUSTUP_HOME`、`CARGO_HOME`、`UV_*`、`PLAYWRIGHT_BROWSERS_PATH`、`PATH` 等）只在当前 shell 生效。
+
+## 当前已实现
+
+- **账号管理**：四平台账号列表；扫码登录（二维码实时展示，支持取消）；登录态检测；删除；Cookie 加密入库、明文不落盘。
+- **发布中心**：选择视频/封面；标题、简介、话题、定时；四平台独立勾选与账号选择；校验（标题必填、抖音/微博标题 ≤30 字、微博不支持定时、封面存在性、微博封面 <5MB、定时格式）；一键提交多平台任务。
+- **任务中心**：顺序任务队列；worker 进度/消息实时更新；取消（终止 worker 进程组）；失败/取消重试；发布历史；结果 JSON 查看。
+- **设置**：演练模式 / 真实模式切换；无头浏览器开关；历史条数；Worker 自检；本机信息；MCP 配置片段。
+- **MCP（stdio）**：`platform_list`、`account_list`、`account_check`、`video_publish`（支持 `wait`）、`task_list`、`task_get`、`task_cancel`、`publish_history`。
+- **自动化 worker**：JSON Lines 协议；演练模式（模拟登录二维码/校验/发布进度）；真实模式直接调用 `social-auto-upload` 主线的四平台 `login/check/publish`；上游 `print`/日志重定向到 stderr 避免污染协议。
+- **真实模式登录页冒烟（未扫码）**：在本机 headless patchright 下，四平台 worker 均已成功打开登录页并产出 `qr` 事件（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）。说明 patchright Chromium、上游登录页导航与二维码提取链路可用；扫码完成登录与发布仍需真实账号验收。
+- **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 55MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
+
+## 尚未完成 / 已知限制
+
+- **未实发**：没有测试账号，真实平台的登录完成、校验、发布、定时、抖音短信验证等尚未验证；真实模式 worker 已写好适配，登录页二维码已在四平台验证，发布链路需实发调校。验收清单见 `docs/ACCEPTANCE.md`。
+- **上游路径适配注意**：`social-auto-upload` 的 `conf.BASE_DIR` 必须是上游仓库根（用于加载 `utils/stealth.min.js` 等静态资源），因此 `worker/worker.py` 会把 `sau_commands.<platform>.resolve_account_file` 重写到应用数据目录的 Cookie 文件；抖音短信验证码则通过发布期间桥接 `verify_code.txt` 到上游根目录实现（桌面端输入验证码的 UI 尚未实现）。
+- **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。
+- **草稿/素材库**：后端已有 `drafts` 表与 `draft_list/draft_save/draft_delete` 命令，前端页面尚未做；视频素材按本地路径引用，不做复制。
+- **真实模式下 `.app` 直接双击**：Tauri 应用无终端，worker stderr 日志不会显示；调试真实模式建议用 `scripts/run.sh` 从终端启动。
+- **视频时长/格式探测（ffmpeg/ffprobe）** 未接入；`platform_list` 约束目前只覆盖标题、定时、封面大小等显式规则。
+- **MCP** 只提供 stdio；可选的本机 HTTP 模式未实现；MCP 的 `video_publish` 走与桌面端完全相同的发布链路，但账号登录扫码只能在桌面端完成。
+- **Windows** 打包与 Windows 运行时未做（架构保持跨平台：Rust 核心与 Python worker 不依赖 macOS 专有接口，仅 Keychain/路径/进程清理有平台分支）。
+- **依赖版本**：Tauri/Leptos/rmcp 版本已锁定在 `Cargo.lock`；Python 上游依赖由 `worker/upstream/social-auto-upload` 固定。
+
+## 从零准备与运行
+
+环境要求：macOS（Apple Silicon）、可访问 GitHub / crates.io / PyPI 的网络。不需要预装 Rust、Python 3.12、Node。
+
+```bash
+cd /Users/yangyang/workspace/video-publisher
+
+# 1) 一次性准备隔离环境（幂等，可重复执行）
+bash scripts/setup.sh
+
+# 2) 构建（Leptos WASM + Tauri .app）
+scripts/build.sh              # debug .app
+# scripts/build.sh --release  # release .app
+
+# 3) 运行（隔离数据目录 .cache/dev-data）
+scripts/run.sh
+```
+
+> 开发期直接运行 `open .cache/cargo-target/debug/bundle/macos/VideoPublisher.app` 也可以（可执行文件在项目内，数据仍落在 `.cache/dev-data`）。
+
+### 演练模式体验流程（无需真实账号）
+
+1. 启动应用，进入「设置」开启 **演练模式** → 保存设置（也可以启动前 `export VIDEO_PUBLISHER_FAKE=1`）。
+2. 进入「账号管理」，对任意平台点击「+ 扫码添加账号」，弹窗会展示演练二维码并在约 3 秒后登录成功。
+3. 进入「发布中心」，选择任意本地视频文件（演练模式不检查文件是否存在）、填写标题，勾选平台并提交。
+4. 在「任务中心」查看 worker 进度，约 2 秒后变为“发布成功（演练模式）”。
+
+### 运行测试
+
+```bash
+scripts/test.sh
+```
+
+包含：
+- `cargo test -p video-publisher --lib`：9 个测试（平台定义、数据库 CRUD、AES-GCM 加解密/篡改/错误密钥/文件密钥、Core 演练端到端：登录→Cookie 加密→校验→发布→历史→删除）。
+- 构建 host 二进制并运行 `scripts/mcp_smoke.py`：真实拉起 `video-publisher --mcp`，验证 MCP `initialize`、`tools/list`（8 个工具）、`platform_list`、`account_list`、参数错误处理、`task_list`、`publish_history`。
+
+单独运行 worker 演练冒烟：
+
+```bash
+source scripts/env.sh
+printf '{}' | python worker/worker.py ping --fake
+printf '{"platform":"douyin","accountName":"demo"}' | python worker/worker.py login --fake
+```
+
+### 真实模式
+
+在「设置」中关闭演练模式后：
+- 账号管理 → 扫码添加账号：worker 调用 `social-auto-upload` 主线对应平台的 `*_setup(handle=True, return_detail=True, qrcode_callback=...)`，把二维码转成 data URL 推送到前端；扫码后 Cookie 由 Rust 读取并加密入库。
+- 校验/发布：Rust 临时解密 Cookie 到 0600 文件，运行 worker 调用上游 `check`/`upload_video`，结束后重新加密并删除明文。
+- 目前还没有真实账号验证，真实模式属于“已接线、待实发”。
+
+## MCP 接入
+
+应用构建后，MCP 服务通过同一个可执行文件以 `--mcp` 参数启动（stdio）。在设置页可看到自动生成的本机路径配置，例如 Claude Desktop：
+
+```json
+{
+  "mcpServers": {
+    "video-publisher": {
+      "command": "/Users/yangyang/workspace/video-publisher/.cache/cargo-target/debug/video-publisher",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+注意：
+- MCP 客户端拉起进程时默认不继承 `VIDEO_PUBLISHER_DATA_DIR`；若希望 MCP 与桌面端共用同一份账号/任务数据，请把 `"env": {"VIDEO_PUBLISHER_DATA_DIR": "/Users/yangyang/workspace/video-publisher/.cache/dev-data"}` 一并写入配置（本机测试环境还需要 `VIDEO_PUBLISHER_KEY_FILE=1` 以使用文件主密钥，或确保 Keychain 可访问）。
+- 演练模式开关保存在数据库 `settings` 表，MCP 进程与桌面端读同一数据库即共享模式。
+- 扫码登录只能在桌面端完成；MCP 负责查账号、校验、发布、查询/取消任务、查历史。
+
+## 目录结构
+
+```
+video-publisher/
+├─ Cargo.toml / Cargo.lock      # Rust workspace（默认成员 src-tauri）
+├─ rust-toolchain.toml          # stable + wasm32-unknown-unknown
+├─ .cargo/config.toml           # target-dir → .cache/cargo-target（项目内）
+├─ src-tauri/                   # Rust：Tauri 宿主 + 业务核心 + MCP
+│  ├─ src/main.rs               # `--mcp` 与 GUI 双入口
+│  ├─ src/lib.rs                # Tauri commands、产品配置、默认数据目录
+│  ├─ src/core.rs               # 账号/登录/Cookie 保险箱/发布队列/worker 调度
+│  ├─ src/db.rs                 # SQLite schema 与 CRUD
+│  ├─ src/crypto.rs             # AES-256-GCM + Keychain/文件主密钥
+│  ├─ src/worker.rs             # worker 发现、命令构造、进程组清理
+│  ├─ src/mcp.rs                # rmcp stdio server（8 个工具）
+│  └─ tauri.conf.json           # 窗口、bundle、identifier
+├─ frontend/                    # Leptos 0.8 前端（Rust → WASM）
+│  ├─ src/main.rs               # 发布中心/账号管理/任务中心/设置 + 轮询
+│  ├─ src/ipc.rs                # Tauri invoke 封装 + 类型
+│  ├─ styles.css                # 手写界面样式
+│  └─ Trunk.toml / index.html
+├─ worker/
+│  ├─ worker.py                 # JSON Lines 自动化 worker（fake + 真实适配）
+│  ├─ protocol.md               # Rust ↔ Python 协议
+│  └─ upstream/UPSTREAM_COMMIT  # 上游固定 commit
+├─ scripts/
+│  ├─ env.sh                    # source 后启用项目隔离环境
+│  ├─ setup.sh                  # 一键准备隔离工具链与依赖
+│  ├─ build.sh / run.sh / test.sh
+│  └─ mcp_smoke.py
+├─ docs/ARCHITECTURE.md / ACCEPTANCE.md
+├─ NOTICE                       # 第三方许可说明
+└─ app-icon.png / src-tauri/icons
+```
+
+## 许可证
+
+本项目代码采用 MIT。自动化内核 `social-auto-upload` 为 MIT；详见 `NOTICE`。

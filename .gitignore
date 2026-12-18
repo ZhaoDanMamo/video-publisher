@@ -1,0 +1,10 @@
+.toolchain/
+.venv/
+.cache/
+dist/
+**/target/
+node_modules/
+.DS_Store
+*.log
+worker/upstream/social-auto-upload/
+src-tauri/gen/

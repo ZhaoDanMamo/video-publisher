@@ -1,0 +1,189 @@
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke, catch)]
+    async fn tauri_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
+}
+
+pub async fn invoke<T: DeserializeOwned>(cmd: &str, args: Value) -> Result<T, String> {
+    let js_args = serde_wasm_bindgen::to_value(&args).map_err(|e| format!("参数序列化失败：{e}"))?;
+    match tauri_invoke(cmd, js_args).await {
+        Ok(value) => serde_wasm_bindgen::from_value(value).map_err(|e| format!("返回数据解析失败：{e}")),
+        Err(err) => Err(js_error_message(err)),
+    }
+}
+
+fn js_error_message(value: JsValue) -> String {
+    if let Some(text) = value.as_string() {
+        return text;
+    }
+    if let Some(obj) = value.dyn_ref::<js_sys::Object>() {
+        if let Ok(msg) = js_sys::Reflect::get(obj, &JsValue::from_str("message")) {
+            if let Some(text) = msg.as_string() {
+                return text;
+            }
+        }
+    }
+    format!("{value:?}")
+}
+
+// ---------------------------------------------------------------------------
+// 与 Rust models 对应的类型（camelCase）
+// ---------------------------------------------------------------------------
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub supports_schedule: bool,
+    pub title_max_chars: Option<usize>,
+    pub supports_tags: bool,
+    pub supports_cover: bool,
+    pub supports_dual_cover: bool,
+    pub supports_collection: bool,
+    pub login_hint: String,
+    pub notes: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub platform: String,
+    pub account_name: String,
+    pub nickname: String,
+    pub status: String,
+    pub cookie_file: Option<String>,
+    pub has_cookie: bool,
+    pub last_checked_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub platform: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub title: String,
+    pub status: String,
+    pub progress: i64,
+    pub message: String,
+    pub payload: Option<Value>,
+    pub result: Option<Value>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub fake_mode: bool,
+    pub headless: bool,
+    pub max_history: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fake_mode: true,
+            headless: true,
+            max_history: 100,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginTicket {
+    pub login_id: String,
+    pub platform: String,
+    pub account_name: String,
+    pub account_id: Option<String>,
+    pub status: String,
+    pub message: String,
+    pub qr_data_url: Option<String>,
+    pub progress: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishResult {
+    pub task_ids: Vec<String>,
+}
+
+pub async fn fetch_platforms() -> Result<Vec<PlatformInfo>, String> {
+    invoke("platform_list", json!({})).await
+}
+
+pub async fn fetch_accounts() -> Result<Vec<Account>, String> {
+    invoke("account_list", json!({})).await
+}
+
+pub async fn fetch_tasks(limit: i64) -> Result<Vec<Task>, String> {
+    invoke("task_list", json!({ "limit": limit })).await
+}
+
+pub async fn fetch_history(limit: i64) -> Result<Vec<Task>, String> {
+    invoke("history_list", json!({ "limit": limit })).await
+}
+
+pub async fn fetch_settings() -> Result<Settings, String> {
+    invoke("settings_get", json!({})).await
+}
+
+pub async fn update_settings(settings: &Settings) -> Result<Settings, String> {
+    invoke("settings_update", json!({ "settings": settings })).await
+}
+
+pub async fn fetch_app_info() -> Result<Value, String> {
+    invoke("app_info", json!({})).await
+}
+
+pub async fn worker_ping() -> Result<Value, String> {
+    invoke("worker_ping", json!({})).await
+}
+
+pub async fn pick_file(kind: &str) -> Result<Option<String>, String> {
+    invoke("pick_file", json!({ "kind": kind })).await
+}
+
+pub async fn start_login(platform: &str) -> Result<LoginTicket, String> {
+    invoke("account_login_start", json!({ "platform": platform })).await
+}
+
+pub async fn login_status(login_id: &str) -> Result<LoginTicket, String> {
+    invoke("account_login_status", json!({ "loginId": login_id })).await
+}
+
+pub async fn login_cancel(login_id: &str) -> Result<LoginTicket, String> {
+    invoke("account_login_cancel", json!({ "loginId": login_id })).await
+}
+
+pub async fn check_account(id: &str) -> Result<Account, String> {
+    invoke("account_check", json!({ "id": id })).await
+}
+
+pub async fn delete_account(id: &str) -> Result<(), String> {
+    invoke("account_delete", json!({ "id": id })).await
+}
+
+pub async fn submit_publish(request: Value) -> Result<PublishResult, String> {
+    invoke("publish_submit", json!({ "request": request })).await
+}
+
+pub async fn cancel_task(id: &str) -> Result<Task, String> {
+    invoke("task_cancel", json!({ "id": id })).await
+}
+
+pub async fn retry_task(id: &str) -> Result<Task, String> {
+    invoke("task_retry", json!({ "id": id })).await
+}

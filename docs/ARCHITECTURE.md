@@ -1,0 +1,70 @@
+# 架构说明（v0.1.0-dev）
+
+## 总览
+
+```
+┌──────────────────────────── Tauri 2 应用（VideoPublisher.app）───────────────────────────┐
+│  WKWebView（Leptos 0.8 CSR，内嵌 WASM + 手写 CSS）                                        │
+│      │  window.__TAURI__.core.invoke(command, args)  （进程内 IPC，无监听端口）              │
+│      ▼                                                                                   │
+│  Tauri commands（src-tauri/src/lib.rs）                                                   │
+│      │                                                                                   │
+│      ▼                                                                                   │
+│  Core（src-tauri/src/core.rs，tokio 运行时）                                               │
+│   ├─ SQLite（rusqlite bundled，WAL，`.cache/dev-data/app.db`）                            │
+│   ├─ Cookie 保险箱：Keychain / 0600 文件主密钥 + AES-256-GCM；运行 worker 时临时解密       │
+│   ├─ 登录管理：std 子进程 + 读取线程 + 登录态会话表；取消 = kill(-pid)                    │
+│   ├─ 发布队列：tokio 串行 gate → tokio worker 子进程；进度/结果写库；取消/重试            │
+│   └─ app_info / settings / drafts                                                         │
+│                                                                                           │
+│  同二进制 `--mcp` 入口（src-tauri/src/mcp.rs，rmcp 3.16）                                  │
+│   └─ stdio MCP Server，8 个工具，直接复用 Core 的 SQLite/队列/校验逻辑                    │
+└───────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                        │ stdin 一行 JSON；stdout 每行 JSON 事件（JSON Lines）
+                         ┌──────────────▼───────────────┐
+                         │ worker/worker.py（无界面）    │
+                         │  ├─ --fake：演练登录/校验/发布 │
+                         │  └─ 真实：social-auto-upload  │
+                         │      主线 + patchright Chromium│
+                         └───────────────────────────────┘
+```
+
+## 关键设计决策
+
+1. **Rust 负责所有产品逻辑**：UI、IPC、SQLite、任务队列、校验、Cookie 加密、MCP、进程管理都在 Rust 进程内；Python 只做浏览器自动化，不能监听端口也不能直接被 MCP/前端调用。
+2. **Worker 协议是 JSON Lines**：Rust 每次操作起一个 worker 子进程（`std_command` 用于长驻登录，`tokio_command` 用于 check/publish/ping）；worker 将真实 stdout 复制为协议通道后把 fd 1 重定向到 stderr，避免上游 `print`/日志污染协议。详见 `worker/protocol.md`。
+3. **Cookie 保险箱**：
+   - 上游路径约定：`conf.BASE_DIR` 保持为 `worker/upstream/social-auto-upload`（上游用 `BASE_DIR/utils/stealth.min.js` 等静态资源）；worker 在真实模式下重写 `sau_commands.<platform>.resolve_account_file`，使上游按应用数据目录的 `cookies/{platform}_{alias}.json` 读取登录态。
+   - 主密钥 32 字节：优先存 Keychain（service `com.videopublisher.app`，account `cookie-master-key`）；失败时退回 `<data_dir>/master.key`（0600）。
+   - 登录成功：worker 写出 `cookies/{platform}_{alias}.json` → Rust 读取 → AES-256-GCM（12 字节随机 nonce）加密存 `accounts.cookie_blob` → 删除明文。
+   - 校验/发布：Rust 解密到 `cookies/`（目录 0700、文件 0600）→ 运行 worker → `reseal_cookie` 重新加密（若上游刷新了 Cookie）→ 删除明文。
+   - 数据库只存密文；任务/登录日志不包含 Cookie 内容。
+4. **无本地 HTTP 端口**：Tauri 2 使用进程内 IPC（`withGlobalTauri` + `window.__TAURI__.core.invoke`），没有 Flask/axum 服务、没有 CORS、没有未鉴权本地 API 风险；MCP 默认使用 stdio（由客户端 spawn），也不暴露端口。
+5. **平台白名单与约束**：`models::platform_list()` 是唯一平台元数据源；`publish_submit` 在后端再次校验（不只依赖前端），校验项包括平台合法性、账号归属与登录态、标题必填与长度（微博/抖音 30 字）、微博不支持定时、定时格式、封面路径存在性与微博封面大小。
+6. **进程清理**：所有 worker 子进程 `setsid()` 进入新会话/进程组；取消或退出时 `kill(-pid, SIGTERM/SIGKILL)` 回收 Python 与 Chromium 子进程。
+7. **演练模式**：`settings.fake_mode`（初始值可由 `VIDEO_PUBLISHER_FAKE=1` 提供）传给 worker `--fake`，完整跑通登录二维码事件、Cookie 加密、校验、队列、进度、历史，不访问真实平台。
+
+## 平台映射
+
+| 业务平台 | 平台键 | 上游模块 | 定时 | 标题上限 | 封面 |
+|---|---|---|---|---|---|
+| 抖音 | `douyin` | `uploader.douyin_uploader.main` | 支持 | 30（产品层约束） | 3:4 + 4:3 |
+| 快手 | `kuaishou` | `uploader.ks_uploader.main` | 支持 | 无 | 单封面（3:4 优先） |
+| 视频号 | `tencent` | `uploader.tencent_uploader.main` | 支持 | 无 | 3:4 + 4:3，支持草稿/短标题/合集 |
+| 微博 | `weibo` | `uploader.weibo_uploader.main` | 不支持 | 30 | 单封面（<5MB） |
+
+> 上游主线 `sau_commands/tencent.py` 实际默认注册了定时参数，微博模块无定时参数；产品层按 `models::supports_schedule` 控制。
+
+## 数据表
+
+- `accounts(id, platform, account_name, nickname, status, cookie_file, cookie_blob, last_checked_at, created_at, updated_at)`，`UNIQUE(platform, account_name)`。
+- `tasks(id, platform, account_id, account_name, title, status, progress, message, payload_json, result_json, created_at, updated_at)`。
+- `settings(key, value)`：`fake_mode`、`headless`、`max_history`。
+- `drafts(id, name, payload_json, created_at, updated_at)`（后端就绪，前端待接）。
+
+## 后续演进
+
+- **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、声明、草稿等字段目前已透传上游请求结构，但未逐项实测）。
+- **自包含 .app**：把 Python venv、Chromium、worker 源码复制进 `VideoPublisher.app/Contents/Resources/`，`WorkerConfig::discover` 已预留 `../Resources/worker` 探测分支；随后脱离项目目录也能运行（数据目录回退到 Application Support）。
+- **Windows 迁移**：Rust 代码仅 `worker.rs` 进程组、`crypto.rs` Keychain 有 `cfg(unix)` 分支；替换为 Job Object / Windows Credential Manager + DPAPI，Windows 运行时组装（python embeddable、chromium win64）与 WebView2 检查即可。
+- **Agent 能力**：MCP 现为 stdio 8 工具；如需桌面端常驻 + MCP 子进程共享登录态，可增加 Unix Socket 控制通道与本机 HTTP（仅 127.0.0.1 + Token）。

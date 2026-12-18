@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 运行自动化测试：Rust 单测 + Core 演练端到端 + MCP stdio 冒烟。
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+source scripts/env.sh
+
+echo "==> cargo test (Rust 单元测试 + Core 演练端到端)"
+if [ "${1:-}" = "--with-e2e" ]; then
+  cargo test -p video-publisher --lib -- --include-ignored
+else
+  cargo test -p video-publisher --lib
+fi
+
+echo "==> 构建 host 二进制（供 MCP 冒烟使用）"
+cargo build -p video-publisher
+
+echo "==> MCP stdio 冒烟"
+"$ROOT/.venv/bin/python" scripts/mcp_smoke.py
+
+echo "==> 全部测试通过"

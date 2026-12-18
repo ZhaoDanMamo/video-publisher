@@ -1,0 +1,35 @@
+[package]
+name = "video-publisher"
+version.workspace = true
+edition.workspace = true
+description = "Rust 多平台视频发布桌面端（抖音 / 快手 / 视频号 / 微博）"
+license = "MIT"
+
+[lib]
+name = "video_publisher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+rmcp = { version = "3.16", features = ["server", "transport-io", "macros", "schemars"] }
+schemars = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
