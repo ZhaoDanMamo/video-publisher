@@ -151,9 +151,7 @@ impl Core {
             "platform": platform,
             "accountId": account_id.clone(),
             "accountName": account_name,
-            // 登录始终打开可见的内置 Chromium 浏览器窗口：用户可直接在真实平台登录页扫码，
-            // 也便于确认登录页面状态；发布/检测仍遵循设置里的无头模式。
-            "headless": false,
+            "headless": settings.headless,
         });
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;

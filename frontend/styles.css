@@ -419,17 +419,15 @@ select {
   gap: 16px;
   max-width: 1460px;
   margin: 0 auto;
-  animation: page-in 0.26s ease both;
+  animation: page-fade 0.22s ease both;
 }
 
-@keyframes page-in {
+@keyframes page-fade {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -1862,6 +1860,522 @@ select {
 }
 
 /* --------------------------------------------------------------------------
+   Account matrix + embedded browser view
+   -------------------------------------------------------------------------- */
+.matrix-workspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 16px;
+  height: calc(100vh - 188px);
+  min-height: 560px;
+  align-items: stretch;
+}
+
+.matrix-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 12px;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.matrix-side-head {
+  padding: 0 4px;
+}
+
+.matrix-platform-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.matrix-platform {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 13px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.matrix-platform:hover {
+  background: rgba(255, 255, 255, 0.7);
+  border-color: var(--line);
+}
+
+.matrix-platform.active {
+  background: linear-gradient(135deg, rgba(238, 242, 255, 0.96), rgba(255, 255, 255, 0.94));
+  border-color: rgba(91, 91, 240, 0.48);
+  box-shadow: 0 8px 18px -14px rgba(91, 91, 240, 0.65);
+}
+
+.matrix-platform .platform-mark {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.matrix-platform-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.matrix-platform-text b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.matrix-platform-text small {
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+
+.matrix-platform-arrow {
+  color: var(--ink-4);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.matrix-accounts {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.matrix-accounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+
+.matrix-accounts-head .link-btn {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.matrix-accounts-head .link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.matrix-account-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.matrix-account-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.matrix-account-list::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.22);
+  border-radius: 99px;
+}
+
+.matrix-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.matrix-account:hover {
+  background: rgba(255, 255, 255, 0.75);
+  border-color: var(--line);
+}
+
+.matrix-account.active {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(91, 91, 240, 0.32);
+  box-shadow: 0 6px 14px -12px rgba(15, 23, 42, 0.35);
+}
+
+.account-avatar.small {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 9px;
+  font-size: 11.5px;
+}
+
+.matrix-account-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+
+.matrix-account-text b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.matrix-account-text .badge {
+  padding: 1px 6px;
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
+.matrix-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-4);
+}
+
+.matrix-main {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.embedded-browser {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.browser-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(248, 250, 252, 0.74);
+}
+
+.browser-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.browser-dots span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.browser-dots span:nth-child(1) {
+  background: #ff5f57;
+}
+
+.browser-dots span:nth-child(2) {
+  background: #febc2e;
+}
+
+.browser-dots span:nth-child(3) {
+  background: #28c840;
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.browser-address .svg-icon {
+  width: 13px;
+  height: 13px;
+  color: #10b981;
+}
+
+.browser-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+
+.browser-pill {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.embedded-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 20px;
+}
+
+.embedded-page::-webkit-scrollbar {
+  width: 8px;
+}
+
+.embedded-page::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.22);
+  border-radius: 99px;
+}
+
+.embedded-account-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.embedded-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: linear-gradient(135deg, rgba(248, 250, 255, 0.9), rgba(255, 255, 255, 0.84));
+}
+
+.profile-avatar {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  box-shadow: 0 10px 20px -12px rgba(99, 102, 241, 0.75);
+}
+
+.profile-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.profile-meta {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.embedded-works {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.embedded-works-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.embedded-section-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.embedded-section-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-4);
+}
+
+.embedded-works-body {
+  min-height: 0;
+}
+
+.embedded-works .asset-state {
+  min-height: 180px;
+  padding: 18px;
+}
+
+.embedded-login-view {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.embedded-login-card {
+  width: min(100%, 470px);
+  padding: 24px 26px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(248, 250, 255, 0.88));
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.platform-mark.big {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  border-radius: 16px;
+  font-size: 21px;
+  margin-bottom: 2px;
+}
+
+.embedded-login-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--primary);
+}
+
+.embedded-login-card h3 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.embedded-login-desc {
+  margin: 0 0 4px;
+  max-width: 350px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.embedded-login-card .warn-text {
+  width: 100%;
+  margin-bottom: 2px;
+  text-align: left;
+}
+
+.embedded-qr-wrap {
+  margin: 6px 0;
+  padding: 12px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: linear-gradient(135deg, rgba(238, 242, 255, 0.82), rgba(255, 255, 255, 0.94));
+  box-shadow: var(--shadow-sm);
+}
+
+.embedded-login-card .qr-status-row {
+  width: 100%;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.embedded-login-card .progress {
+  width: 100%;
+}
+
+.embedded-cancel {
+  margin-top: 4px;
+}
+
+.embedded-login-wait {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 0 4px;
+}
+
+.embedded-login-error {
+  width: 100%;
+  padding: 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(239, 68, 68, 0.18);
+  background: rgba(254, 242, 242, 0.86);
+  color: #991b1b;
+}
+
+.embedded-login-error .asset-state-title {
+  color: #b91c1c;
+}
+
+.embedded-login-error .asset-state-sub {
+  color: #991b1b;
+}
+
+/* --------------------------------------------------------------------------
    Assets / revoke
    -------------------------------------------------------------------------- */
 .asset-panel {
@@ -2872,6 +3386,26 @@ select {
 
   .settings-grid {
     grid-template-columns: 1fr;
+  }
+
+  .matrix-workspace {
+    grid-template-columns: 214px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .matrix-workspace {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 0;
+  }
+
+  .matrix-side {
+    max-height: 320px;
+  }
+
+  .matrix-main {
+    min-height: 560px;
   }
 }
 
