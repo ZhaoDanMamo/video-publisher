@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// 平台能力与字段约束（同时用于前端渲染和 MCP 自描述）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +69,96 @@ pub struct DeclarationPresets {
     pub repost: PresetAction,
     /// AI 生成
     pub ai: PresetAction,
+}
+
+/// 用户为「原创 / 转载 / AI 生成」一键套用保存的自定义映射（按平台覆盖默认预设）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetOverrides {
+    #[serde(default)]
+    pub original: HashMap<String, PresetAction>,
+    #[serde(default)]
+    pub repost: HashMap<String, PresetAction>,
+    #[serde(default)]
+    pub ai: HashMap<String, PresetAction>,
+}
+
+impl PresetOverrides {
+    pub fn map(&self, kind: &str) -> Option<&HashMap<String, PresetAction>> {
+        match kind {
+            "original" => Some(&self.original),
+            "repost" => Some(&self.repost),
+            "ai" => Some(&self.ai),
+            _ => None,
+        }
+    }
+
+    pub fn map_mut(&mut self, kind: &str) -> Option<&mut HashMap<String, PresetAction>> {
+        match kind {
+            "original" => Some(&mut self.original),
+            "repost" => Some(&mut self.repost),
+            "ai" => Some(&mut self.ai),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, kind: &str, platform: &str) -> Option<&PresetAction> {
+        self.map(kind)?.get(platform)
+    }
+}
+
+pub fn is_valid_preset_kind(kind: &str) -> bool {
+    matches!(kind, "original" | "repost" | "ai")
+}
+
+/// 平台在某套一键套用下的系统默认动作。
+pub fn default_preset_action(platform: &str, kind: &str) -> Option<PresetAction> {
+    let meta = declaration_meta(platform)?;
+    Some(match kind {
+        "original" => meta.presets.original,
+        "repost" => meta.presets.repost,
+        "ai" => meta.presets.ai,
+        _ => return None,
+    })
+}
+
+/// 校验并规范化用户自定义的一键套用动作（按平台真实字段）。
+pub fn normalize_preset_action(platform: &str, mut action: PresetAction) -> Result<PresetAction, String> {
+    let meta = declaration_meta(platform).ok_or_else(|| format!("不支持的平台：{platform}"))?;
+    let label = platform_name(platform).unwrap_or(platform);
+    action.content_declaration = action.content_declaration.trim().to_string();
+    if !meta.options.iter().any(|o| o.value == action.content_declaration) {
+        return Err(format!(
+            "{label}：不支持的{}选项「{}」",
+            meta.label, action.content_declaration
+        ));
+    }
+    if meta.supports_video_type {
+        let vt = action
+            .video_type
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| meta.default_video_type.clone())
+            .ok_or_else(|| format!("{label}：缺少视频类型"))?;
+        if !meta.video_type_options.iter().any(|o| o.value == vt) {
+            return Err(format!("{label}：不支持的视频类型「{vt}」"));
+        }
+        action.video_type = Some(vt);
+    } else {
+        action.video_type = None;
+    }
+    if meta.supports_original {
+        action.is_original = Some(action.is_original.unwrap_or(false));
+        if action.content_declaration == DECLARATION_CHANNELS_REPOST
+            && action.is_original == Some(true)
+        {
+            return Err("视频号：视频标注为「内容为转载」时不能同时声明原创".into());
+        }
+    } else {
+        action.is_original = None;
+    }
+    Ok(action)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -875,5 +966,66 @@ mod tests {
             ..Default::default()
         };
         assert!(normalize_declaration("tencent", &non_original).unwrap().original_category.is_none());
+    }
+
+    #[test]
+    fn preset_overrides_validate_and_defaults() {
+        // 每平台每套默认预设都应合法
+        for p in ["douyin", "kuaishou", "tencent", "weibo"] {
+            for kind in ["original", "repost", "ai"] {
+                let action = default_preset_action(p, kind).unwrap();
+                let normalized = normalize_preset_action(p, action).unwrap();
+                assert_eq!(normalize_preset_action(p, normalized.clone()).unwrap(), normalized, "{p}/{kind}");
+            }
+        }
+        // 非法声明选项拒绝
+        let bad = PresetAction {
+            content_declaration: "不存在的声明".into(),
+            video_type: None,
+            is_original: None,
+        };
+        assert!(normalize_preset_action("douyin", bad).is_err());
+        // 微博视频类型默认补全并校验
+        let wb = normalize_preset_action(
+            "weibo",
+            PresetAction {
+                content_declaration: "内容为转载".into(),
+                video_type: None,
+                is_original: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.video_type.as_deref(), Some("原创"));
+        assert_eq!(wb.is_original, None);
+        let bad_vt = normalize_preset_action(
+            "weibo",
+            PresetAction {
+                content_declaration: "内容为转载".into(),
+                video_type: Some("三创".into()),
+                is_original: None,
+            },
+        );
+        assert!(bad_vt.is_err());
+        // 视频号：转载与原创声明冲突
+        let conflict = normalize_preset_action(
+            "tencent",
+            PresetAction {
+                content_declaration: "内容为转载".into(),
+                video_type: None,
+                is_original: Some(true),
+            },
+        );
+        assert!(conflict.is_err());
+        let ok_tencent = normalize_preset_action(
+            "tencent",
+            PresetAction {
+                content_declaration: "无需标注".into(),
+                video_type: Some("ignored".into()),
+                is_original: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_tencent.is_original, Some(true));
+        assert_eq!(ok_tencent.video_type, None);
     }
 }

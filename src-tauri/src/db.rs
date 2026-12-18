@@ -345,6 +345,18 @@ fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn read_preset_overrides(conn: &Connection) -> AppResult<PresetOverrides> {
+    match get_setting(conn, "declaration_preset_overrides")? {
+        Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
+        None => Ok(PresetOverrides::default()),
+    }
+}
+
+pub fn write_preset_overrides(conn: &Connection, overrides: &PresetOverrides) -> AppResult<()> {
+    let raw = serde_json::to_string(overrides)?;
+    set_setting(conn, "declaration_preset_overrides", &raw)
+}
+
 pub fn read_settings(conn: &Connection) -> AppResult<Settings> {
     let env_fake = std::env::var("VIDEO_PUBLISHER_FAKE").map(|v| v == "1").unwrap_or(false);
     let fake_mode = match get_setting(conn, "fake_mode")? {

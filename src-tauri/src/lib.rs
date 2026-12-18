@@ -12,6 +12,7 @@ use crate::embedded::EmbeddedState;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
@@ -226,6 +227,28 @@ async fn work_delete(
 }
 
 #[tauri::command]
+fn preset_overrides_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<PresetOverrides> {
+    state.get_preset_overrides()
+}
+
+#[tauri::command]
+fn preset_override_save(
+    state: tauri::State<'_, Arc<Core>>,
+    kind: String,
+    actions: HashMap<String, PresetAction>,
+) -> AppResult<PresetOverrides> {
+    state.save_preset_override(&kind, actions)
+}
+
+#[tauri::command]
+fn preset_override_reset(
+    state: tauri::State<'_, Arc<Core>>,
+    kind: String,
+) -> AppResult<PresetOverrides> {
+    state.reset_preset_override(&kind)
+}
+
+#[tauri::command]
 fn settings_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<Settings> {
     state.get_settings()
 }
@@ -364,6 +387,9 @@ pub fn run_app() {
             task_refresh_status,
             works_list,
             work_delete,
+            preset_overrides_get,
+            preset_override_save,
+            preset_override_reset,
             settings_get,
             settings_update,
             worker_ping,

@@ -1,6 +1,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -67,6 +68,52 @@ pub struct DeclarationPresets {
     pub original: PresetAction,
     pub repost: PresetAction,
     pub ai: PresetAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetOverrides {
+    #[serde(default)]
+    pub original: HashMap<String, PresetAction>,
+    #[serde(default)]
+    pub repost: HashMap<String, PresetAction>,
+    #[serde(default)]
+    pub ai: HashMap<String, PresetAction>,
+}
+
+impl PresetOverrides {
+    pub fn map(&self, kind: PresetKind) -> &HashMap<String, PresetAction> {
+        match kind {
+            PresetKind::Original => &self.original,
+            PresetKind::Repost => &self.repost,
+            PresetKind::Ai => &self.ai,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetKind {
+    Original,
+    Repost,
+    Ai,
+}
+
+impl PresetKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            PresetKind::Original => "original",
+            PresetKind::Repost => "repost",
+            PresetKind::Ai => "ai",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PresetKind::Original => "原创",
+            PresetKind::Repost => "转载",
+            PresetKind::Ai => "AI 生成",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,6 +304,25 @@ pub async fn fetch_history(limit: i64) -> Result<Vec<Task>, String> {
 
 pub async fn fetch_settings() -> Result<Settings, String> {
     invoke("settings_get", json!({})).await
+}
+
+pub async fn fetch_preset_overrides() -> Result<PresetOverrides, String> {
+    invoke("preset_overrides_get", json!({})).await
+}
+
+pub async fn save_preset_override(
+    kind: &str,
+    actions: &HashMap<String, PresetAction>,
+) -> Result<PresetOverrides, String> {
+    invoke(
+        "preset_override_save",
+        json!({ "kind": kind, "actions": actions }),
+    )
+    .await
+}
+
+pub async fn reset_preset_override(kind: &str) -> Result<PresetOverrides, String> {
+    invoke("preset_override_reset", json!({ "kind": kind })).await
 }
 
 pub async fn update_settings(settings: &Settings) -> Result<Settings, String> {

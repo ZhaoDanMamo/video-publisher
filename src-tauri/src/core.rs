@@ -53,6 +53,66 @@ impl Core {
         db::read_settings(&conn)
     }
 
+    // ------------------------------------------------------------------
+    // 「作品类型一键套用」自定义映射（按平台保存，重启后沿用）
+    // ------------------------------------------------------------------
+    pub fn get_preset_overrides(&self) -> AppResult<PresetOverrides> {
+        let conn = self.db.lock().unwrap();
+        db::read_preset_overrides(&conn)
+    }
+
+    pub fn save_preset_override(
+        &self,
+        kind: &str,
+        actions: HashMap<String, PresetAction>,
+    ) -> AppResult<PresetOverrides> {
+        if !is_valid_preset_kind(kind) {
+            return Err(AppError::Msg(format!("不支持的一键套用类型：{kind}")));
+        }
+        let mut normalized: HashMap<String, PresetAction> = HashMap::new();
+        for (platform, action) in actions {
+            if !is_valid_platform(&platform) {
+                return Err(AppError::Msg(format!("不支持的平台：{platform}")));
+            }
+            let action = normalize_preset_action(&platform, action).map_err(AppError::Msg)?;
+            normalized.insert(platform, action);
+        }
+        // 保存完整四平台映射：未提交的平台沿用系统默认值，避免后续平台元数据变化导致缺失
+        let mut full: HashMap<String, PresetAction> = HashMap::new();
+        for platform in ["douyin", "kuaishou", "tencent", "weibo"] {
+            let action = normalized
+                .remove(platform)
+                .or_else(|| default_preset_action(platform, kind))
+                .ok_or_else(|| AppError::Msg(format!("无法生成 {platform} 的默认映射")))?;
+            let action = normalize_preset_action(platform, action).map_err(AppError::Msg)?;
+            full.insert(platform.to_string(), action);
+        }
+        let mut overrides = self.get_preset_overrides()?;
+        if let Some(map) = overrides.map_mut(kind) {
+            *map = full;
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::write_preset_overrides(&conn, &overrides)?;
+        }
+        Ok(overrides)
+    }
+
+    pub fn reset_preset_override(&self, kind: &str) -> AppResult<PresetOverrides> {
+        if !is_valid_preset_kind(kind) {
+            return Err(AppError::Msg(format!("不支持的一键套用类型：{kind}")));
+        }
+        let mut overrides = self.get_preset_overrides()?;
+        if let Some(map) = overrides.map_mut(kind) {
+            map.clear();
+        }
+        {
+            let conn = self.db.lock().unwrap();
+            db::write_preset_overrides(&conn, &overrides)?;
+        }
+        Ok(overrides)
+    }
+
     pub fn update_settings(&self, settings: Settings) -> AppResult<Settings> {
         {
             let conn = self.db.lock().unwrap();
@@ -1767,6 +1827,81 @@ w.release()
         let cover = payload.get("cover").and_then(|v| v.as_str()).unwrap_or("");
         assert!(Path::new(cover).is_file(), "auto cover missing: {cover}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「作品类型一键套用」自定义映射：校验、保存、重启后沿用、恢复默认。
+    #[test]
+    fn preset_overrides_persist_validate_and_reset() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-preset-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        let initial = core.get_preset_overrides().unwrap();
+        assert!(initial.original.is_empty() && initial.repost.is_empty() && initial.ai.is_empty());
+
+        let mut actions = HashMap::new();
+        actions.insert(
+            "douyin".into(),
+            PresetAction {
+                content_declaration: "内容由AI生成".into(),
+                video_type: None,
+                is_original: None,
+            },
+        );
+        actions.insert(
+            "weibo".into(),
+            PresetAction {
+                content_declaration: "含AI生成内容".into(),
+                video_type: Some("二创".into()),
+                is_original: None,
+            },
+        );
+        let saved = core.save_preset_override("ai", actions.clone()).unwrap();
+        assert!(saved.repost.is_empty() && saved.original.is_empty());
+        let ai = &saved.ai;
+        assert_eq!(ai.len(), 4, "应补齐四平台完整映射: {ai:?}");
+        assert_eq!(ai["douyin"].content_declaration, "内容由AI生成");
+        assert_eq!(ai["weibo"].video_type.as_deref(), Some("二创"));
+        // 未提交的平台使用默认值
+        assert_eq!(
+            ai["kuaishou"].content_declaration,
+            default_preset_action("kuaishou", "ai").unwrap().content_declaration
+        );
+
+        // 重新打开 Core（模拟重启）仍沿用自定义映射
+        drop(core);
+        let core2 = Core::new(dir.clone()).unwrap();
+        let loaded = core2.get_preset_overrides().unwrap();
+        assert_eq!(loaded.ai, saved.ai);
+        assert_eq!(loaded.get("ai", "weibo").and_then(|a| a.video_type.as_deref()), Some("二创"));
+
+        // 非法声明 / 视频号冲突被拒绝且不污染已保存数据
+        let mut bad = HashMap::new();
+        bad.insert(
+            "douyin".into(),
+            PresetAction {
+                content_declaration: "乱填".into(),
+                video_type: None,
+                is_original: None,
+            },
+        );
+        assert!(core2.save_preset_override("ai", bad).is_err());
+        let mut conflict = HashMap::new();
+        conflict.insert(
+            "tencent".into(),
+            PresetAction {
+                content_declaration: "内容为转载".into(),
+                video_type: None,
+                is_original: Some(true),
+            },
+        );
+        assert!(core2.save_preset_override("repost", conflict).is_err());
+        assert_eq!(core2.get_preset_overrides().unwrap().ai, saved.ai);
+
+        // 恢复默认只清空对应类型
+        let after_reset = core2.reset_preset_override("ai").unwrap();
+        assert!(after_reset.ai.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

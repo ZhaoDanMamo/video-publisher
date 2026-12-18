@@ -3,6 +3,7 @@ mod ipc;
 use ipc::*;
 use leptos::prelude::*;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen_futures::spawn_local;
@@ -27,6 +28,8 @@ struct Toast {
 struct AppCtx {
     platforms: RwSignal<Vec<PlatformInfo>>,
     accounts: RwSignal<Vec<Account>>,
+    /// 「原创 / 转载 / AI 生成」一键套用的自定义四平台映射（持久化在 SQLite）。
+    preset_overrides: RwSignal<PresetOverrides>,
     tasks: RwSignal<Vec<Task>>,
     history: RwSignal<Vec<Task>>,
     settings: RwSignal<Settings>,
@@ -267,27 +270,43 @@ impl AllDecls {
         }
     }
 
-    fn apply_preset(&self, kind: PresetKind, platforms: &[PlatformInfo]) -> usize {
+    fn apply_preset(
+        &self,
+        kind: PresetKind,
+        platforms: &[PlatformInfo],
+        overrides: &PresetOverrides,
+    ) -> usize {
         let mut applied = 0;
         for p in platforms {
             let Some(decl) = self.for_platform(&p.id) else { continue };
-            let action = match kind {
-                PresetKind::Original => &p.declaration.presets.original,
-                PresetKind::Repost => &p.declaration.presets.repost,
-                PresetKind::Ai => &p.declaration.presets.ai,
-            };
-            decl.apply(action);
+            let action = effective_preset_action(p, kind, overrides);
+            decl.apply(&action);
             applied += 1;
         }
         applied
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PresetKind {
-    Original,
-    Repost,
-    Ai,
+/// 某平台在某套一键套用下的系统默认映射。
+fn default_preset_action(meta: &PlatformInfo, kind: PresetKind) -> PresetAction {
+    match kind {
+        PresetKind::Original => meta.declaration.presets.original.clone(),
+        PresetKind::Repost => meta.declaration.presets.repost.clone(),
+        PresetKind::Ai => meta.declaration.presets.ai.clone(),
+    }
+}
+
+/// 用户已自定义则该平台沿用保存值，否则使用系统默认映射。
+fn effective_preset_action(
+    meta: &PlatformInfo,
+    kind: PresetKind,
+    overrides: &PresetOverrides,
+) -> PresetAction {
+    overrides
+        .map(kind)
+        .get(&meta.id)
+        .cloned()
+        .unwrap_or_else(|| default_preset_action(meta, kind))
 }
 
 fn platform_short_note(id: &str) -> &'static str {
@@ -297,16 +316,6 @@ fn platform_short_note(id: &str) -> &'static str {
         "tencent" => "支持定时 / 双封面 / 合集 / 短标题 / 视频标注 + 原创声明",
         "weibo" => "标题 ≤ 30 字 / 封面必填且 < 5MB / 暂不支持定时 / 类型必选",
         _ => "",
-    }
-}
-
-fn platform_icon(id: &str) -> &'static str {
-    match id {
-        "douyin" => "抖",
-        "kuaishou" => "快",
-        "tencent" => "视",
-        "weibo" => "微",
-        _ => "•",
     }
 }
 
@@ -496,12 +505,52 @@ fn Icon(#[prop(into)] name: String) -> impl IntoView {
     }
 }
 
+const LOGO_DOUYIN: &str = "M16 8.24537V15.5C16 19.0899 13.0899 22 9.5 22C5.91015 22 3 19.0899 3 15.5C3 11.9101 5.91015 9 9.5 9C10.0163 9 10.5185 9.06019 11 9.17393V12.3368C10.5454 12.1208 10.0368 12 9.5 12C7.567 12 6 13.567 6 15.5C6 17.433 7.567 19 9.5 19C11.433 19 13 17.433 13 15.5V2H16C16 4.76142 18.2386 7 21 7V10C19.1081 10 17.3696 9.34328 16 8.24537Z";
+const LOGO_KUAISHOU: &str = "M18.315 12.264c2.33 0 4.218 1.88 4.218 4.2V19.8c0 2.32-1.888 4.2-4.218 4.2h-6.202a4.218 4.218 0 0 1-4.023-2.938l-3.676 1.833a2.04 2.04 0 0 1-2.731-.903 2.015 2.015 0 0 1-.216-.907v-5.94a2.03 2.03 0 0 1 2.035-2.024 2.044 2.044 0 0 1 .919.218l3.673 1.85a4.218 4.218 0 0 1 4.02-2.925zm-.062 2.162h-6.078c-1.153 0-2.09.921-2.108 2.065v3.247c0 1.148.925 2.081 2.073 2.1h6.113c1.153 0 2.09-.922 2.109-2.065v-3.247a2.104 2.104 0 0 0-2.074-2.1zM4.18 15.72a.554.554 0 0 0-.555.542v3.734a.556.556 0 0 0 .798.496l.01-.004 3.463-1.756V17.51l-3.467-1.73a.557.557 0 0 0-.249-.06zM9.28 0a5.667 5.667 0 0 1 4.98 2.965 4.921 4.921 0 0 1 3.36-1.317c2.714 0 4.913 2.177 4.913 4.863 0 2.686-2.2 4.863-4.912 4.863a4.921 4.921 0 0 1-3.996-2.034 5.651 5.651 0 0 1-4.345 2.034c-3.131 0-5.67-2.546-5.67-5.687C3.61 2.546 6.149 0 9.28 0Zm8.34 3.926c-1.441 0-2.61 1.157-2.61 2.585s1.169 2.585 2.61 2.585c1.443 0 2.612-1.157 2.612-2.585s-1.169-2.585-2.611-2.585zM9.28 2.287a3.395 3.395 0 0 0-3.39 3.4c0 1.877 1.518 3.4 3.39 3.4a3.395 3.395 0 0 0 3.39-3.4c0-1.878-1.518-3.4-3.39-3.4z";
+const LOGO_TENCENT: &str = "M19.1937 3.18117C20.3555 2.71123 21.3487 3.16205 21.8663 4.45774C23.2592 7.94366 19.9988 21.1333 17.4407 21.1333C16.6131 21.1333 15.7836 20.4447 14.8173 19.2068C14.3818 18.6489 13.9272 17.9838 13.4597 17.2333C13.0858 16.6328 12.7182 16.0015 12.3651 15.3626L12.0001 14.6901L11.9825 14.722C11.5257 15.5772 11.0385 16.4327 10.5399 17.2333C10.0725 17.9838 9.61783 18.6489 9.18231 19.2068C8.21598 20.4447 7.38653 21.1333 6.55888 21.1333C4.00086 21.1333 0.740407 7.94366 2.13327 4.45778C2.6509 3.16204 3.64414 2.71123 4.80589 3.18117C5.6482 3.5219 6.57782 4.3366 7.61665 5.55703C8.23486 6.28331 8.88155 7.14336 9.54718 8.11022C10.2842 9.18072 11.0062 10.3255 11.6841 11.4699L12.0002 12.0085L12.3156 11.4699C12.8578 10.5544 13.4284 9.63861 14.0123 8.76083L14.4524 8.11022C15.1181 7.14336 15.7648 6.28331 16.383 5.55703C17.4218 4.3366 18.3514 3.5219 19.1937 3.18117ZM4.32415 4.35258C3.83357 4.15413 3.58079 4.26886 3.31915 4.92382C2.86195 6.06804 3.05394 8.9514 3.73172 12.1871L3.89027 12.9114L4.06441 13.6438C4.91993 17.1047 6.15077 19.8682 6.55888 19.8682C6.83822 19.8682 7.44795 19.362 8.17369 18.4323C8.57863 17.9136 9.00904 17.284 9.45462 16.5685C9.8163 15.9877 10.1733 15.3745 10.5167 14.7531L10.9319 13.9859L11.2802 13.315L10.916 12.6774L10.5842 12.1107C9.91996 10.9892 9.21275 9.86797 8.49374 8.82358C7.85084 7.88975 7.22921 7.06302 6.64196 6.37311C5.72617 5.29724 4.92611 4.59608 4.32415 4.35258ZM20.6804 4.92377C20.4188 4.26886 20.1661 4.15413 19.6755 4.35258C19.0735 4.59608 18.2735 5.29724 17.3577 6.37311C16.7704 7.06302 16.1488 7.88975 15.5059 8.82358C14.9307 9.6591 14.363 10.5438 13.8189 11.4384L13.2452 12.3998L12.7184 13.315L12.8991 13.6647L13.1443 14.1298C13.5889 14.9621 14.0628 15.7941 14.545 16.5685C14.9906 17.284 15.421 17.9136 15.8259 18.4323C16.5517 19.362 17.1614 19.8682 17.4407 19.8682C17.8488 19.8682 19.0797 17.1047 19.9352 13.6438L20.1094 12.9114C20.9137 9.3881 21.1715 6.1528 20.6804 4.92377Z";
+const LOGO_WEIBO: &str = "M4.27799 8.59201C7.05085 5.8217 10.282 4.55876 11.4966 5.77587C12.0338 6.31312 12.0848 7.23996 11.741 8.34757C11.5628 8.9052 12.2655 8.5971 12.2655 8.5971C14.5062 7.66008 16.4618 7.60407 17.1747 8.62511C17.5541 9.16746 17.5184 9.93133 17.1671 10.8149C17.0041 11.2223 17.2154 11.2859 17.5261 11.3776C18.789 11.7697 20.1945 12.7144 20.1945 14.3822C20.1945 17.1448 16.2148 20.6205 10.2311 20.6205C5.66569 20.6205 1.00098 18.4078 1.00098 14.7692C1.00098 12.8671 2.20535 10.6672 4.27799 8.59201ZM16.4108 14.3338C16.174 11.9429 13.0294 10.2954 9.38829 10.657C5.74717 11.016 2.9845 13.2465 3.2213 15.6375C3.4581 18.0309 6.60271 19.6758 10.2438 19.3168C13.885 18.9552 16.6451 16.7247 16.4108 14.3338ZM6.16221 14.4382C6.91589 12.9104 8.87395 12.0473 10.6079 12.4979C12.4005 12.9614 13.3146 14.6521 12.5838 16.2969C11.8403 17.98 9.70148 18.8763 7.88856 18.2906C6.13674 17.7254 5.39579 15.9965 6.16221 14.4382ZM8.8765 15.0162C8.31378 14.7794 7.58556 15.0238 7.23672 15.5687C6.88279 16.1162 7.0483 16.7705 7.60847 17.0252C8.17628 17.2823 8.93252 17.0379 9.2839 16.4752C9.63019 15.9074 9.44686 15.2581 8.8765 15.0162ZM10.2642 14.4382C10.0478 14.3542 9.77787 14.456 9.65056 14.6699C9.52834 14.8838 9.59709 15.1282 9.81352 15.2173C10.0325 15.309 10.3151 15.2046 10.4424 14.9856C10.5647 14.7666 10.4857 14.5197 10.2642 14.4382ZM15.9576 2.92408C17.9258 2.50649 20.0545 3.12017 21.5008 4.71918C22.947 6.31822 23.3341 8.50034 22.7204 10.4228C22.5796 10.8639 22.1036 11.1075 21.6612 10.9626C21.2181 10.8174 20.9762 10.3438 21.1188 9.90078C21.5568 8.54108 21.2806 6.98652 20.2531 5.84971C19.2244 4.71154 17.712 4.27613 16.3115 4.57404C15.8558 4.67099 15.41 4.37994 15.3109 3.92475C15.2115 3.46897 15.5018 3.02078 15.9576 2.92408ZM16.584 5.84971C17.5414 5.64601 18.5802 5.94392 19.283 6.72307C19.9858 7.50222 20.1742 8.56655 19.8737 9.49847C19.7511 9.87865 19.3409 10.089 18.9596 9.96443C18.5777 9.83967 18.3714 9.43227 18.4962 9.04779C18.6464 8.59201 18.5522 8.07258 18.2085 7.69064C17.8622 7.31125 17.3555 7.16611 16.887 7.26542C16.4949 7.35199 16.1104 7.09991 16.0263 6.71034C15.9423 6.31822 16.1917 5.93316 16.584 5.84971Z";
+
+/// 真实平台图标（内联品牌 SVG，来源：Simple Icons / Remix Icon，保留原品牌造型）。
+#[component]
+fn PlatformLogo(#[prop(into)] platform: String) -> impl IntoView {
+    match platform.as_str() {
+        "douyin" => view! {
+            <svg class="platform-logo" viewBox="0 0 24 24" role="img" aria-label="抖音">
+                <path fill="#25F4EE" transform="translate(-0.9 -0.6)" d=LOGO_DOUYIN/>
+                <path fill="#FE2C55" transform="translate(0.9 0.6)" d=LOGO_DOUYIN/>
+                <path fill="#FFFFFF" d=LOGO_DOUYIN/>
+            </svg>
+        }.into_any(),
+        "kuaishou" => view! {
+            <svg class="platform-logo" viewBox="0 0 24 24" role="img" aria-label="快手">
+                <path fill="#FFFFFF" d=LOGO_KUAISHOU/>
+            </svg>
+        }.into_any(),
+        "tencent" => view! {
+            <svg class="platform-logo" viewBox="0 0 24 24" role="img" aria-label="视频号">
+                <path fill="#FFFFFF" d=LOGO_TENCENT/>
+            </svg>
+        }.into_any(),
+        "weibo" => view! {
+            <svg class="platform-logo" viewBox="0 0 24 24" role="img" aria-label="微博">
+                <path fill="#FFFFFF" d=LOGO_WEIBO/>
+            </svg>
+        }.into_any(),
+        _ => view! {
+            <svg class="platform-logo" viewBox="0 0 24 24" role="img" aria-label="平台">
+                <circle cx="12" cy="12" r="5" fill="#FFFFFF"/>
+            </svg>
+        }.into_any(),
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
     let view = RwSignal::new(View::Publish);
     let ctx = AppCtx {
         platforms: RwSignal::new(Vec::new()),
         accounts: RwSignal::new(Vec::new()),
+        preset_overrides: RwSignal::new(PresetOverrides::default()),
         tasks: RwSignal::new(Vec::new()),
         history: RwSignal::new(Vec::new()),
         settings: RwSignal::new(Settings::default()),
@@ -517,6 +566,9 @@ fn App() -> impl IntoView {
         }
         if let Ok(s) = fetch_settings().await {
             ctx.settings.set(s);
+        }
+        if let Ok(ov) = fetch_preset_overrides().await {
+            ctx.preset_overrides.set(ov);
         }
         if let Ok(list) = fetch_accounts().await {
             ctx.accounts.set(list);
@@ -888,7 +940,7 @@ fn PlatformSettings(
         <div class="settings-panel">
             <div class="settings-head">
                 <div class="settings-platform">
-                    <span class="rail-ico" style=format!("background:{}", color)>{platform_icon(pid)}</span>
+                    <span class="rail-ico" style=format!("background:{}", color)><PlatformLogo platform=pid/></span>
                     <div>
                         <div class="settings-platform-name">{name.clone()}</div>
                         <div class="settings-platform-note">{note.clone()}</div>
@@ -1312,6 +1364,11 @@ fn PublishView() -> impl IntoView {
     let decls = AllDecls::new();
     let extras = AllExtras::new();
     let active_platform = RwSignal::new("douyin".to_string());
+    // 「作品类型一键套用」自定义映射编辑器状态
+    let editor_kind = RwSignal::new(Option::<PresetKind>::None);
+    let editor_actions = RwSignal::new(HashMap::<String, PresetAction>::new());
+    let editor_saving = RwSignal::new(false);
+    let editor_error = RwSignal::new(Option::<String>::None);
 
     let pick_video = move |_| {
         spawn_local(async move {
@@ -1372,43 +1429,102 @@ fn PublishView() -> impl IntoView {
         }
     };
 
-    let apply_original = move |_| {
-        let list = ctx.platforms.get_untracked();
-        let n = decls.apply_preset(PresetKind::Original, &list);
-        if n == 0 {
+    // 打开自定义编辑器：预填「已保存自定义 → 否则系统默认」的四平台映射
+    let open_preset_editor = move |kind: PresetKind| {
+        let platforms = ctx.platforms.get_untracked();
+        if platforms.is_empty() {
             show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
             return;
         }
-        show_toast(
-            &ctx,
-            "success",
-            "已套用「原创」：视频号开启原创声明（请在卡片中填写原创类型）；其余平台不添加 AI/转载声明",
-        );
+        let overrides = ctx.preset_overrides.get_untracked();
+        let mut map = HashMap::new();
+        for p in &platforms {
+            map.insert(p.id.clone(), effective_preset_action(p, kind, &overrides));
+        }
+        editor_actions.set(map);
+        editor_error.set(None);
+        editor_saving.set(false);
+        editor_kind.set(Some(kind));
     };
-    let apply_repost = move |_| {
-        let list = ctx.platforms.get_untracked();
-        let n = decls.apply_preset(PresetKind::Repost, &list);
-        if n == 0 {
-            show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
+    let close_preset_editor = move |_| {
+        if editor_saving.get_untracked() {
             return;
         }
-        show_toast(
-            &ctx,
-            "success",
-            "已套用「转载」：四平台已切换为转载 / 素材来源于网络，视频号保持非原创（可补充转载来源）",
-        );
+        editor_kind.set(None);
+        editor_error.set(None);
     };
-    let apply_ai = move |_| {
+    let save_preset_editor = move |_| {
+        if editor_saving.get_untracked() {
+            return;
+        }
+        let Some(kind) = editor_kind.get_untracked() else { return };
+        let actions = editor_actions.get_untracked();
+        editor_saving.set(true);
+        editor_error.set(None);
+        spawn_local(async move {
+            match save_preset_override(kind.key(), &actions).await {
+                Ok(ov) => {
+                    ctx.preset_overrides.set(ov);
+                    editor_saving.set(false);
+                    editor_kind.set(None);
+                    show_toast(
+                        &ctx,
+                        "success",
+                        &format!("已保存「{}」自定义映射，下次一键套用将直接沿用", kind.label()),
+                    );
+                }
+                Err(e) => {
+                    editor_saving.set(false);
+                    editor_error.set(Some(e));
+                }
+            }
+        });
+    };
+    let reset_preset_editor = move |_| {
+        if editor_saving.get_untracked() {
+            return;
+        }
+        let Some(kind) = editor_kind.get_untracked() else { return };
+        editor_saving.set(true);
+        editor_error.set(None);
+        spawn_local(async move {
+            match reset_preset_override(kind.key()).await {
+                Ok(ov) => {
+                    ctx.preset_overrides.set(ov);
+                    editor_saving.set(false);
+                    editor_kind.set(None);
+                    show_toast(
+                        &ctx,
+                        "info",
+                        &format!("已恢复「{}」系统默认映射", kind.label()),
+                    );
+                }
+                Err(e) => {
+                    editor_saving.set(false);
+                    editor_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let apply_preset_ui = move |kind: PresetKind| {
         let list = ctx.platforms.get_untracked();
-        let n = decls.apply_preset(PresetKind::Ai, &list);
+        let overrides = ctx.preset_overrides.get_untracked();
+        let custom = !overrides.map(kind).is_empty();
+        let n = decls.apply_preset(kind, &list, &overrides);
         if n == 0 {
             show_toast(&ctx, "error", "平台信息尚未加载完成，请稍后再试");
             return;
         }
+        let source = if custom {
+            "已沿用上次自定义映射"
+        } else {
+            "当前为默认映射，可点击「自定义」按平台调整"
+        };
         show_toast(
             &ctx,
             "success",
-            "已套用「AI生成」：四平台已如实标注含 AI 生成内容（视频号不声明原创，微博视频类型保持原创）",
+            &format!("已套用「{}」到四平台作品类型/声明（{}）", kind.label(), source),
         );
     };
 
@@ -1648,35 +1764,102 @@ fn PublishView() -> impl IntoView {
                 }
             }}
             <section class="card preset-card">
-                <div class="preset-head">
+                <div class="preset-head preset-head-row">
                     <div>
                         <div class="card-kicker">"SMART PRESETS"</div>
                         <div class="card-title preset-title">"作品类型一键套用"</div>
-                        <div class="preset-desc">"按融媒宝习惯批量设置原创 / 转载 / AI 生成，自动同步四平台声明、标注与视频类型；仍可在右侧单平台微调。"</div>
+                        <div class="preset-desc">"按融媒宝习惯批量设置原创 / 转载 / AI 生成；每套预设支持按平台自定义映射并自动保存，下次直接沿用；未自定义时使用默认映射并标注「默认」。"</div>
                     </div>
+                    <span class="preset-save-hint">
+                        <Icon name="shield"/>
+                        "自定义映射自动保存 · 重启后继续沿用"
+                    </span>
                 </div>
                 <div class="preset-grid">
-                    <button type="button" class="preset-btn preset-original" on:click=apply_original>
-                        <span class="preset-ico">"原"</span>
-                        <span class="preset-text">
-                            <b>"原创"</b>
-                            <small>"不添加 AI / 转载声明；视频号自动开启原创声明"</small>
-                        </span>
-                    </button>
-                    <button type="button" class="preset-btn preset-repost" on:click=apply_repost>
-                        <span class="preset-ico">"转"</span>
-                        <span class="preset-text">
-                            <b>"转载"</b>
-                            <small>"四平台标记转载或素材来源于网络；视频号保持非原创"</small>
-                        </span>
-                    </button>
-                    <button type="button" class="preset-btn preset-ai" on:click=apply_ai>
-                        <span class="preset-ico">"AI"</span>
-                        <span class="preset-text">
-                            <b>"AI 生成"</b>
-                            <small>"四平台如实标注含 AI 生成内容；视频号不声明原创"</small>
-                        </span>
-                    </button>
+                    <div class="preset-item">
+                        <button type="button" class="preset-btn preset-original" on:click=move |_| apply_preset_ui(PresetKind::Original)>
+                            <span class="preset-ico">"原"</span>
+                            <span class="preset-text">
+                                <b>
+                                    "原创"
+                                    <span class=move || if ctx.preset_overrides.get().original.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                        {move || if ctx.preset_overrides.get().original.is_empty() { "默认" } else { "已自定义" }}
+                                    </span>
+                                </b>
+                                <small>"按四平台映射套用原创设置，套用后仍可在右侧单平台微调"</small>
+                            </span>
+                        </button>
+                        <div class="preset-item-foot">
+                            <span class="preset-source">
+                                {move || if ctx.preset_overrides.get().original.is_empty() {
+                                    "默认映射 · 点击自定义可按平台调整"
+                                } else {
+                                    "沿用上次自定义映射"
+                                }}
+                            </span>
+                            <button
+                                type="button"
+                                class="link-btn preset-edit-btn"
+                                on:click=move |_| open_preset_editor(PresetKind::Original)
+                            >"自定义"</button>
+                        </div>
+                    </div>
+                    <div class="preset-item">
+                        <button type="button" class="preset-btn preset-repost" on:click=move |_| apply_preset_ui(PresetKind::Repost)>
+                            <span class="preset-ico">"转"</span>
+                            <span class="preset-text">
+                                <b>
+                                    "转载"
+                                    <span class=move || if ctx.preset_overrides.get().repost.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                        {move || if ctx.preset_overrides.get().repost.is_empty() { "默认" } else { "已自定义" }}
+                                    </span>
+                                </b>
+                                <small>"按四平台映射套用转载设置，套用后仍可在右侧单平台微调"</small>
+                            </span>
+                        </button>
+                        <div class="preset-item-foot">
+                            <span class="preset-source">
+                                {move || if ctx.preset_overrides.get().repost.is_empty() {
+                                    "默认映射 · 点击自定义可按平台调整"
+                                } else {
+                                    "沿用上次自定义映射"
+                                }}
+                            </span>
+                            <button
+                                type="button"
+                                class="link-btn preset-edit-btn"
+                                on:click=move |_| open_preset_editor(PresetKind::Repost)
+                            >"自定义"</button>
+                        </div>
+                    </div>
+                    <div class="preset-item">
+                        <button type="button" class="preset-btn preset-ai" on:click=move |_| apply_preset_ui(PresetKind::Ai)>
+                            <span class="preset-ico">"AI"</span>
+                            <span class="preset-text">
+                                <b>
+                                    "AI 生成"
+                                    <span class=move || if ctx.preset_overrides.get().ai.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                        {move || if ctx.preset_overrides.get().ai.is_empty() { "默认" } else { "已自定义" }}
+                                    </span>
+                                </b>
+                                <small>"按四平台映射标注 AI 生成内容，套用后仍可在右侧单平台微调"</small>
+                            </span>
+                        </button>
+                        <div class="preset-item-foot">
+                            <span class="preset-source">
+                                {move || if ctx.preset_overrides.get().ai.is_empty() {
+                                    "默认映射 · 点击自定义可按平台调整"
+                                } else {
+                                    "沿用上次自定义映射"
+                                }}
+                            </span>
+                            <button
+                                type="button"
+                                class="link-btn preset-edit-btn"
+                                on:click=move |_| open_preset_editor(PresetKind::Ai)
+                            >"自定义"</button>
+                        </div>
+                    </div>
                 </div>
             </section>
             <div class="publish-grid">
@@ -1900,7 +2083,7 @@ fn PublishView() -> impl IntoView {
                                                     prop:checked=move || selected.get()
                                                     on:change=move |ev| selected.set(event_target_checked(&ev))
                                                 />
-                                                <span class="rail-ico" style=format!("background:{}", p.color)>{platform_icon(&pid_value)}</span>
+                                                <span class="rail-ico" style=format!("background:{}", p.color)><PlatformLogo platform=pid_value.clone()/></span>
                                                 <span class="rail-name">{p.name.clone()}</span>
                                                 <span class="rail-count">
                                                     {move || {
@@ -1982,6 +2165,177 @@ fn PublishView() -> impl IntoView {
                     </span>
                 </button>
             </div>
+
+            {move || {
+                let Some(kind) = editor_kind.get() else { return None; };
+                let platforms = ctx.platforms.get();
+                Some(view! {
+                    <div class="modal-mask">
+                        <div class="modal preset-editor-modal">
+                            <div class="modal-kicker">"PRESET EDITOR"</div>
+                            <div class="modal-title">{format!("自定义「{}」一键套用", kind.label())}</div>
+                            <div class="modal-sub">
+                                "为四个平台分别选择点击该按钮时写入的声明 / 视频类型 / 原创开关；保存后下次自动沿用，未自定义时使用系统默认映射。"
+                            </div>
+                            <div class="preset-editor-list">
+                                <For
+                                    each={move || platforms.clone()}
+                                    key=|p| p.id.clone()
+                                    children={move |p| {
+                                        let pname = p.name.clone();
+                                        let pcolor = p.color.clone();
+                                        let decl_label = p.declaration.label.clone();
+                                        let options = p.declaration.options.clone();
+                                        let supports_video_type = p.declaration.supports_video_type;
+                                        let vt_options = p.declaration.video_type_options.clone();
+                                        let supports_original = p.declaration.supports_original;
+                                        let pid_logo = p.id.clone();
+                                        let pid_content_val = p.id.clone();
+                                        let pid_content_change = p.id.clone();
+                                        let pid_vt_val = p.id.clone();
+                                        let pid_vt_change = p.id.clone();
+                                        let pid_orig_check = p.id.clone();
+                                        let pid_orig_disabled = p.id.clone();
+                                        let pid_orig_change = p.id.clone();
+                                        view! {
+                                            <div class="preset-editor-row">
+                                                <div class="preset-editor-platform">
+                                                    <span class="platform-mark small" style=format!("background:{}", pcolor)>
+                                                        <PlatformLogo platform=pid_logo/>
+                                                    </span>
+                                                    <div class="preset-editor-platform-text">
+                                                        <b>{pname}</b>
+                                                        <small>{format!("{}映射", decl_label)}</small>
+                                                    </div>
+                                                </div>
+                                                <div class="preset-editor-fields">
+                                                    <label class="preset-editor-field">
+                                                        <span>{format!("{}选项", decl_label)}</span>
+                                                        <select
+                                                            class="select"
+                                                            prop:value=move || {
+                                                                editor_actions.get().get(&pid_content_val)
+                                                                    .map(|a| a.content_declaration.clone())
+                                                                    .unwrap_or_default()
+                                                            }
+                                                            on:change=move |ev| {
+                                                                let v = event_target_value(&ev);
+                                                                let pid_c = pid_content_change.clone();
+                                                                editor_actions.update(|map| {
+                                                                    if let Some(a) = map.get_mut(&pid_c) {
+                                                                        a.content_declaration = v.clone();
+                                                                        if pid_c == "tencent" && v == "内容为转载" {
+                                                                            a.is_original = Some(false);
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        >
+                                                            <For
+                                                                each={move || options.clone()}
+                                                                key=|o| o.value.clone()
+                                                                children={|o| view! { <option value=o.value.clone()>{o.label.clone()}</option> }}
+                                                            />
+                                                        </select>
+                                                    </label>
+                                                    {if supports_video_type {
+                                                        Some(view! {
+                                                            <label class="preset-editor-field">
+                                                                <span>"视频类型"</span>
+                                                                <select
+                                                                    class="select"
+                                                                    prop:value=move || {
+                                                                        editor_actions.get().get(&pid_vt_val)
+                                                                            .and_then(|a| a.video_type.clone())
+                                                                            .unwrap_or_default()
+                                                                    }
+                                                                    on:change=move |ev| {
+                                                                        let v = event_target_value(&ev);
+                                                                        let pid_v = pid_vt_change.clone();
+                                                                        editor_actions.update(|map| {
+                                                                            if let Some(a) = map.get_mut(&pid_v) {
+                                                                                a.video_type = Some(v.clone());
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    <For
+                                                                        each={move || vt_options.clone()}
+                                                                        key=|o| o.value.clone()
+                                                                        children={|o| view! { <option value=o.value.clone()>{o.label.clone()}</option> }}
+                                                                    />
+                                                                </select>
+                                                            </label>
+                                                        })
+                                                    } else {
+                                                        None
+                                                    }}
+                                                    {if supports_original {
+                                                        Some(view! {
+                                                            <label class="preset-editor-check">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    prop:checked=move || {
+                                                                        editor_actions.get().get(&pid_orig_check)
+                                                                            .and_then(|a| a.is_original)
+                                                                            .unwrap_or(false)
+                                                                    }
+                                                                    disabled=move || {
+                                                                        editor_actions.get().get(&pid_orig_disabled)
+                                                                            .map(|a| a.content_declaration == "内容为转载")
+                                                                            .unwrap_or(false)
+                                                                    }
+                                                                    on:change=move |ev| {
+                                                                        let checked = event_target_checked(&ev);
+                                                                        let pid_o = pid_orig_change.clone();
+                                                                        editor_actions.update(|map| {
+                                                                            if let Some(a) = map.get_mut(&pid_o) {
+                                                                                a.is_original = Some(checked);
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                />
+                                                                <span>"同时声明原创"</span>
+                                                            </label>
+                                                        })
+                                                    } else {
+                                                        None
+                                                    }}
+                                                </div>
+                                            </div>
+                                        }
+                                    }}
+                                />
+                            </div>
+                            {move || editor_error.get().map(|e| view! { <div class="preset-editor-error">{e}</div> })}
+                            <div class="preset-editor-actions">
+                                <button
+                                    type="button"
+                                    class="btn btn-ghost btn-sm preset-reset-btn"
+                                    disabled=move || editor_saving.get()
+                                    on:click=reset_preset_editor
+                                >"恢复默认"</button>
+                                <div class="preset-editor-actions-right">
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        disabled=move || editor_saving.get()
+                                        on:click=close_preset_editor
+                                    >"取消"</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-primary btn-sm"
+                                        disabled=move || editor_saving.get()
+                                        on:click=save_preset_editor
+                                    >
+                                        {move || if editor_saving.get() { "保存中…" } else { "保存自定义" }}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                })
+            }}
         </div>
     }
 }
@@ -2158,7 +2512,7 @@ fn AssetsView() -> impl IntoView {
                                         }
                                     >
                                         <span class="asset-tab-ico" style=format!("background:{}", platform_color(id))>
-                                            {platform_icon(id)}
+                                            <PlatformLogo platform=id.to_string()/>
                                         </span>
                                         <span>{label}</span>
                                     </button>
@@ -2699,7 +3053,7 @@ fn AccountsView() -> impl IntoView {
                                         }
                                     >
                                         <span class="platform-mark" style=format!("background:{}", p.color)>
-                                            {platform_icon(&pid_mark)}
+                                            <PlatformLogo platform=pid_mark.clone()/>
                                         </span>
                                         <span class="matrix-platform-text">
                                             <b>{p.name.clone()}</b>
