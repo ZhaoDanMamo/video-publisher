@@ -1,6 +1,8 @@
 # 打包与跨平台方案（macOS + Windows）
 
-> 目标：开发期继续使用项目内隔离环境（`.toolchain` / `.venv` / `.cache`），发布期产出**不依赖项目目录**、可独立分发的桌面安装包；同时避免把开发缓存带进安装包或无限占用磁盘。
+> 目标：开发期继续使用项目内隔离环境（`.toolchain` / `.venv` / `.cache`），发布期产出**不依赖项目目录、也不依赖目标机器全局环境**的桌面安装包；同时避免把开发缓存带进安装包或无限占用磁盘。
+>
+> **发布版核心原则是客户端私有隔离**：安装器把应用运行所需的 Python runtime、site-packages、Worker 源码与 Chromium 安装到客户端自己的目录（或客户端专属用户目录），不要求目标机器预装 Python / Node / Chrome / Rust，也不要求用户手动配置 `PATH` 或环境变量。开发期 `.toolchain` / `.venv` 只是构建机工具，不随发布包分发。本应用运行时只用内嵌 SQLite 与本地 Worker 子进程，不需要另外安装 MySQL / Redis / RabbitMQ 等外部服务。
 
 ## 1. 先区分三类体积
 
@@ -45,26 +47,35 @@ VideoPublisher.app/Contents/
 
 ### Windows（x64 优先，`x86_64-pc-windows-msvc`）
 
+安装目录（推荐每用户安装 `%LOCALAPPDATA%\Programs\VideoPublisher`，无需管理员权限；若装到 `C:\Program Files\VideoPublisher` 则安装时需要提权）：
+
 ```text
-VideoPublisher/
-├── video-publisher.exe
-├── WebView2Loader.dll（或由 Tauri 处理）
-└── resources/
-    ├── worker/                        # 同 macOS
-    └── runtime/
-        ├── python/
-        │   └── python.exe
-        └── site-packages/
+%LOCALAPPDATA%\Programs\VideoPublisher\        # 客户端私有安装目录
+├── video-publisher.exe                        # Tauri 可执行文件（GUI + --mcp）
+├── WebView2Loader.dll（由 Tauri 处理）
+└── resources\
+    ├── worker\                                # 同 macOS（仅运行所需源码与 upstream，不含 .git）
+    ├── runtime\
+    │   ├── python\                            # Windows 可重定位/嵌入式 Python 3.12
+    │   │   └── python.exe
+    │   └── site-packages\                     # 四平台 Windows wheel（patchright/opencv/numpy/loguru 等）
+    └── browser\                               # 离线完整版安装时解压的 patched Chromium
+        └── chromium-<version>\...
 ```
+
+- **不依赖系统 Python / Node / 全局 Chrome**：Python runtime、依赖包、Worker、Chromium 都在客户端目录；Worker 子进程使用安装目录里的 `resources\runtime\python\python.exe`，`PLAYWRIGHT_BROWSERS_PATH` 指向安装目录 `resources\browser`（若安装到只读的 Program Files，则 Chromium 解压到客户端私有缓存 `%LOCALAPPDATA%\VideoPublisher\browser`）。
+- **可写数据与安装目录分离**：SQLite、加密 Cookie、账号浏览器档案写入 `%APPDATA%\VideoPublisher`；Chromium 解压缓存、派生封面等写入 `%LOCALAPPDATA%\VideoPublisher`。这样升级/卸载安装目录不会误删账号，也避免 Program Files 无写权限。
+- **WebView2 与 VC++ 运行时**：WebView2 Runtime 是 Windows 系统共享组件（Win10/11 通常已带），由安装器检测并在缺失时用微软 Evergreen Bootstrapper 安装；完全离线环境可在安装包内附带离线 WebView2 安装器（或固定版本运行时放客户端目录）。MSVC C 运行库优先随 Rust 静态链接（`+crt-static`），否则把 VC++ Redistributable 作为安装前置打进安装器。
 
 > Worker 运行时不要用 `--target` 把 macOS/Windows 的 venv 混在一起；每个平台在各自构建机/CI 上分别安装 `requirements`。Python 包里的原生扩展（OpenCV、cryptography 等）必须目标平台 wheel。
 
 ### 浏览器（Chromium）两种策略
 
-Patchright 需要匹配版本的 patched Chromium（当前 `.toolchain/browsers` 约 520 MB/平台，属于最大运行时体积）。
+Patchright 需要匹配版本的 patched Chromium（当前 `.toolchain/browsers` 约 520 MB/平台，属于最大运行时体积）。**无论哪种策略，都只使用客户端自己的 Chromium，绝不复用目标机器上的系统 Chrome/Edge。**
 
-- **默认推荐（轻量安装包）**：安装包只带 Python Worker 与 patchright 代码，不含 Chromium；首次进入真实模式 / 首次发布前自动下载对应平台 Chromium 到运行缓存目录（macOS `~/Library/Caches/com.videopublisher.app/browsers`，Windows `%LOCALAPPDATA%\com.videopublisher.app\browsers`），校验 SHA-256，带进度提示与重试；也支持内网镜像/手动离线导入。
-- **离线完整包（可选）**：把 Chromium 压缩包（zip/dmg 附带资源）放在安装包或独立离线资源包中，首次启动解压到运行缓存目录。不要直接把未压缩的 500 MB Chromium 塞进 macOS 主 `.app` 并做深度签名——嵌套 Helper App 的签名、公证和升级清理成本都高；解压到用户缓存目录更简单。
+- **默认推荐：离线完整包（安装即具备完整环境）**：安装包内置 Chromium 压缩包（或作为安装器内的可选组件），安装时解压到客户端私有目录（安装目录 `resources\browser` 或 `%LOCALAPPDATA%\VideoPublisher\browser`），校验版本与 SHA-256；安装完成即可离线运行，不依赖首次启动联网。Chromium 压缩包应在安装时解压，避免把未压缩的 500 MB 嵌套 Helper 可执行文件直接塞进 macOS `.app` 做深度签名/公证，也避免安装目录初次启动时的大量写入。
+- **可选：轻量安装包（首次联网获取 Chromium）**：只带 Python runtime 与 Worker；首次进入真实模式/首次发布前自动下载匹配版本 Chromium 到客户端专属缓存目录，校验 SHA-256，带进度与重试，支持内网镜像/离线导入。仍属于客户端私有隔离，只是把 Chromium 的落盘时机推迟到首次运行。
+- **离线内网交付**：使用离线完整包，或在安装介质旁放独立 `browser-offline.zip`，安装器校验后解压到客户端目录，全程无需外网。
 
 体积预估（因版本而异）：
 
@@ -99,7 +110,7 @@ Patchright 需要匹配版本的 patched Chromium（当前 `.toolchain/browsers`
 
 ### Windows 专属（迁移时）
 
-1. **构建环境**：必须在 Windows runner（例如 GitHub Actions `windows-latest`）上执行 `tauri build`，产出 `.msi`（WiX）或 NSIS `.exe`；WebView2 在 Win10/11 通常已内置，可用 Tauri 的 WebView2 安装策略兜底。
+1. **构建环境**：必须在 Windows runner（例如 GitHub Actions `windows-latest`）上执行 `tauri build`，产出 `.msi`（WiX）或 NSIS `.exe`；安装器负责把 `resources\runtime`、`resources\worker`、Chromium 压缩包安装/解压到客户端私有目录，并检测/引导安装 WebView2 Runtime（Tauri 的 WebView2 安装策略兜底）。
 2. **`worker.rs`**：
    - 现在 `std_command`/`tokio_command` 用 Unix `setsid()`，`terminate_process_group` 用 `kill(-pid)`；Windows 改为 Win32 Job Object（`CreateJobObjectW` + `AssignProcessToJobObject` + `TerminateJobObject`），或先 `taskkill /PID <pid> /T /F` 做兼容层。
    - Python 路径候选加 `runtime/python/python.exe`；隐藏子进程控制台窗口（`CREATE_NO_WINDOW`）。
@@ -129,7 +140,7 @@ Tauri 2 + WebKitGTK 可构建，但当前声明只支持 macOS/Windows；`embedd
    - 先完成 `worker.rs` Job Object + Python 路径、`crypto.rs` Windows keyring、`embedded.rs` WebView2 CookieManager；
    - 在 `windows-latest` CI 跑通 `cargo test`、worker 冒烟、`tauri build`，产出 `.msi`/NSIS；
    - 在 Windows 实机验证 WebView2 内嵌平台页与 Cookie 同步。
-4. **阶段 3（发布工程）**：代码签名/公证、自动更新、崩溃日志、可选的离线完整包（内置 Chromium zip）。
+4. **阶段 3（发布工程）**：代码签名/公证、自动更新、崩溃日志；默认产出「离线完整包」（Python runtime + worker + Chromium 压缩包全部装入客户端私有目录，安装即用），同时保留轻量安装包（首次按需下载 Chromium 到客户端私有缓存）供可选分发。
 
 ## 5. 磁盘控制规范
 
