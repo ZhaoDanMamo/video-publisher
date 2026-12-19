@@ -66,14 +66,15 @@ source scripts/env.sh
 - **抖音短信验证码交互**：`worker/douyin_sms.py` 接管上游 `_read_verify_code`：优先实时消费 `<数据目录>/verify_code.txt`（由桌面端弹窗通过 Rust 命令写入），否则兼容上游目录文件；等待时上报 `sms_required` 事件，桌面端任意页面都会弹出输入框，提交后任务自动继续，无需重启或重建任务。
 - **内嵌浏览器（开发环境实测）**：Tauri `unstable` 多 WebView 子 WKWebView 在「账号矩阵」右侧按占位区实时定位；四平台真实页面（抖音创作者中心 / 快手 passport 登录 / 视频号助手 / 微博 passport 登录）均可在内嵌浏览器加载；已有抖音账号从加密库注入 Cookie 后可直接进入已登录的抖音创作者中心管理页，WKWebView 回写的 92 条 Cookie（含 `.douyin.com` 域 Cookie 与 localStorage）重新加密入库后可被 Python worker 校验为「登录态有效」。真实扫码完成登录与发布仍需真实账号验收。
 - **真实模式登录页冒烟（未扫码，worker 备用链路）**：在本机 headless patchright 下，四平台 worker 均已成功打开登录页并产出 `qr` 事件（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）。说明 patchright Chromium、上游登录页导航与二维码提取链路可用；桌面端账号矩阵现已改用应用内嵌浏览器，worker `login` 仅保留为后端命令 / CLI 备用链路。
-- **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 55MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
+- **macOS 打包**：`tauri build` 生成 `VideoPublisher.app`（debug 约 58MB，不含 Python/Chromium 运行时）；无需 Apple 开发者账号、无需签名即可本机运行。
+- **磁盘清理**：`scripts/clean.sh --build` 可清空 `.cache/cargo-target` / `.cache/uv` / `.cache/home` 等可重建缓存（保留 `.cache/dev-data` 账号数据、`.toolchain`、`.venv`、`worker/upstream`）；`scripts/clean.sh --stale` 只删历史构建哈希目录与 incremental 缓存，不删当前 `.app`。
 
 ## 尚未完成 / 已知限制
 
 - **未实发**：没有测试账号，真实平台的扫码登录完成、校验、发布、定时、抖音短信验证等尚未验证；真实模式 worker 已写好适配，登录页二维码已在四平台验证，发布链路需实发调校。内嵌浏览器已实测加载真实平台页面并可注入/回写已有账号登录态，但“在右侧内嵌网页里实际扫码完成四平台登录”仍需真实账号验收（尤其视频号微信二维码 iframe 跨域、微博扫码后跳转）。其中**四平台作品类型/声明自动化**（抖音自主声明不默认 AI、快手作者声明、视频号原创声明 + 视频标注及转载/自行拍摄弹窗、微博视频类型与新旧版内容声明）按上游与 QianFan-Sync 选择器实现，但尚未在真实账号上逐项确认页面 DOM/选项文案，首次实发时需重点核对。验收清单见 `docs/ACCEPTANCE.md`。
 - **上游路径适配注意**：`social-auto-upload` 的 `conf.BASE_DIR` 必须是上游仓库根（用于加载 `utils/stealth.min.js` 等静态资源），因此 `worker/worker.py` 会把 `sau_commands.<platform>.resolve_account_file` 重写到应用数据目录的 Cookie 文件；抖音短信验证码优先通过桌面端弹窗写入数据目录 `verify_code.txt` 由 `douyin_sms.py` 实时消费（仍兼容手动写入上游根目录 `verify_code.txt`）。
 - **持久化浏览器档案注意**：数据目录下 `browser_profiles/<platform>_<accountId>/` 是该账号的 Chromium 用户目录（包含设备指纹相关的本地状态与 Cookie），属于可清理的缓存；删除账号时会自动清理。若某些账号长期异常或需要彻底切换设备环境，可退出应用后删除对应目录重新扫码登录。无头模式仍可通过设置里的「无头浏览器」开关关闭以减少风控触发。
-- **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。
+- **运行时打包未完成**：当前 `.app` 依赖项目内的 `.venv`、`.toolchain/browsers` 与 `worker/upstream`（通过项目根定位）；把 Python/Chromium/worker 打进 `.app` 资源目录的自包含打包是后续 M4 工作。macOS 轻量包 + Windows（`.msi`/NSIS）的分阶段打包方案、运行时目录布局、签名注意事项与磁盘控制规范见 [`docs/PACKAGING.md`](docs/PACKAGING.md)。
 - **草稿/素材库**：后端已有 `drafts` 表与 `draft_list/draft_save/draft_delete` 命令，前端页面尚未做；视频素材按本地路径引用，不做复制。
 - **真实模式下 `.app` 直接双击**：Tauri 应用无终端，worker stderr 日志不会显示；调试真实模式建议用 `scripts/run.sh` 从终端启动。
 - **视频分析 / 自动封面**：`worker/video_frames.py` 基于项目 `.venv` 的 OpenCV 解码（不依赖 ffmpeg/ffprobe）；若遇到无法解码的编码/损坏文件会提示自动抓取失败，此时仍可手动上传本地封面图。`<数据目录>/derived_covers/` 为封面缓存目录，可随时清理。
@@ -196,9 +197,10 @@ video-publisher/
 │  ├─ env.sh                    # source 后启用项目隔离环境
 │  ├─ setup.sh                  # 一键准备隔离工具链与依赖
 │  ├─ build.sh / run.sh / test.sh
+│  ├─ clean.sh                  # 清理可重建构建缓存（--build / --stale），保留账号数据与工具链
 │  ├─ worker_smoke.py           # 持久化档案 + 短信验证钩子冒烟
 │  └─ mcp_smoke.py
-├─ docs/ARCHITECTURE.md / ACCEPTANCE.md
+├─ docs/ARCHITECTURE.md / ACCEPTANCE.md / PACKAGING.md
 ├─ NOTICE                       # 第三方许可说明
 └─ app-icon.png / src-tauri/icons
 ```

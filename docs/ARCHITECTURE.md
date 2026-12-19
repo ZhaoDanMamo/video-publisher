@@ -96,6 +96,6 @@
 ## 后续演进
 
 - **真实模式调校**：拿到测试账号后按 `docs/ACCEPTANCE.md` 跑实发；根据失败日志修正 worker 参数映射（封面、草稿等字段已透传上游请求结构但未逐项实测；四平台作品类型/声明自动化已按 QianFan-Sync/上游选择器实现，需逐一确认页面 DOM、选项文案与弹窗流程是否与当前线上版本一致）；同时验证账号持久化浏览器档案对抖音短信二次验证的降低效果，以及应用内短信验证码弹窗在真实发布中的端到端流程。
-- **自包含 .app**：把 Python venv、Chromium、worker 源码复制进 `VideoPublisher.app/Contents/Resources/`，`WorkerConfig::discover` 已预留 `../Resources/worker` 探测分支；随后脱离项目目录也能运行（数据目录回退到 Application Support）。
-- **Windows 迁移**：Rust 代码中 `worker.rs` 进程组、`crypto.rs` Keychain 有 `cfg(unix)` 分支；`embedded.rs` 的 Cookie 原生注入/读取目前是 macOS WKWebView 实现（非 macOS 回退到 Tauri `set_cookie/cookies`，会受 Domain 前导点限制），迁移 Windows 时需改为 WebView2 `ICoreWebView2CookieManager` 以保留域 Cookie，并替换为 Job Object / Windows Credential Manager + DPAPI、组装 python embeddable / chromium win64。
+- **自包含 .app**：完整方案见 `docs/PACKAGING.md`（开发缓存清理 `scripts/clean.sh`、macOS `.app/Contents/Resources/{worker,runtime}` 布局、轻量安装包首次按需下载 Chromium 到 `~/Library/Caches/com.videopublisher.app/browsers` 或离线完整包、`WorkerConfig::discover` 资源路径适配、签名公证）。原则：发布包只带 Rust 二进制 + WASM 前端 + Worker 源码 + Python runtime/site-packages；绝不包含 `.cache/cargo-target`、`.toolchain` 整套开发工具链或测试缓存。
+- **Windows 迁移**：按 `docs/PACKAGING.md` 在 Windows 构建机/CI 上产出 WebView2 版 `.msi`/NSIS；Rust 侧需补齐 `worker.rs` Job Object 进程组、`crypto.rs` Windows keyring/DPAPI、`embedded.rs` WebView2 `ICoreWebView2CookieManager`（替代 macOS WKHTTPCookieStore 实现，保留域 Cookie 前导点），Python runtime 使用 Windows 独立环境。当前 `embedded.rs` 的 Cookie 原生注入/读取为 macOS 实现，非 macOS 仍回退 Tauri `set_cookie/cookies`（受 Domain 前导点限制）。
 - **Agent 能力**：MCP 现为 stdio 8 工具；如需桌面端常驻 + MCP 子进程共享登录态，可增加 Unix Socket 控制通道与本机 HTTP（仅 127.0.0.1 + Token）。
