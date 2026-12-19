@@ -24,8 +24,81 @@ struct Toast {
     message: String,
 }
 
+/// 发布前检查项：显示在底部悬浮 Dock，可点击直接定位/解决。
+#[derive(Clone, Debug, PartialEq)]
+struct PublishBlocker {
+    text: String,
+    /// "video" | "accounts:<pid>" | "platform:<pid>" | "schedule" | ""
+    action: String,
+}
+
+fn scroll_to_id(id: &str) {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+    {
+        el.scroll_into_view();
+    }
+}
+
+fn format_datetime_local(d: &js_sys::Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes()
+    )
+}
+
+fn schedule_one_hour_later() -> String {
+    let d = js_sys::Date::new_0();
+    d.set_time(d.get_time() + 60.0 * 60.0 * 1000.0);
+    d.set_seconds(0);
+    d.set_milliseconds(0);
+    format_datetime_local(&d)
+}
+
+fn schedule_at_next(day_offset: u32, hour: u32) -> String {
+    let d = js_sys::Date::new_0();
+    if day_offset > 0 {
+        d.set_date(d.get_date() + day_offset);
+    }
+    d.set_hours(hour);
+    d.set_minutes(0);
+    d.set_seconds(0);
+    d.set_milliseconds(0);
+    format_datetime_local(&d)
+}
+
+/// 下一个 hour:00（今天已过则顺延到明天）。
+fn schedule_next_hour(hour: u32) -> String {
+    let d = js_sys::Date::new_0();
+    if d.get_hours() >= hour {
+        d.set_date(d.get_date() + 1);
+    }
+    d.set_hours(hour);
+    d.set_minutes(0);
+    d.set_seconds(0);
+    d.set_milliseconds(0);
+    format_datetime_local(&d)
+}
+
+fn next_evening_label() -> &'static str {
+    if js_sys::Date::new_0().get_hours() < 20 {
+        "今晚 20:00"
+    } else {
+        "明晚 20:00"
+    }
+}
+
 #[derive(Clone, Copy)]
 struct AppCtx {
+    /// 当前页面（发布页常驻保活，其它页面按需挂载；子组件可用它跳转）。
+    view: RwSignal<View>,
+    /// 从发布页「去账号矩阵登录」跳转时指定要打开的平台。
+    pending_accounts_platform: RwSignal<Option<String>>,
     platforms: RwSignal<Vec<PlatformInfo>>,
     accounts: RwSignal<Vec<Account>>,
     /// 「原创 / 转载 / AI 生成」一键套用的自定义四平台映射（持久化在 SQLite）。
@@ -548,6 +621,8 @@ fn PlatformLogo(#[prop(into)] platform: String) -> impl IntoView {
 fn App() -> impl IntoView {
     let view = RwSignal::new(View::Publish);
     let ctx = AppCtx {
+        view,
+        pending_accounts_platform: RwSignal::new(None),
         platforms: RwSignal::new(Vec::new()),
         accounts: RwSignal::new(Vec::new()),
         preset_overrides: RwSignal::new(PresetOverrides::default()),
@@ -692,12 +767,16 @@ fn App() -> impl IntoView {
                     </div>
                 </header>
                 <section class="content">
+                    // 发布页保活：切到其它页面再回来时保留视频/标题/平台设置等未提交内容
+                    <div class="view-keepalive" class:view-hidden=move || view.get() != View::Publish>
+                        <PublishView />
+                    </div>
                     {move || match view.get() {
-                        View::Publish => view! { <PublishView /> }.into_any(),
-                        View::Assets => view! { <AssetsView /> }.into_any(),
-                        View::Accounts => view! { <AccountsView /> }.into_any(),
-                        View::Tasks => view! { <TasksView /> }.into_any(),
-                        View::Settings => view! { <SettingsView /> }.into_any(),
+                        View::Publish => None,
+                        View::Assets => Some(view! { <AssetsView /> }.into_any()),
+                        View::Accounts => Some(view! { <AccountsView /> }.into_any()),
+                        View::Tasks => Some(view! { <TasksView /> }.into_any()),
+                        View::Settings => Some(view! { <SettingsView /> }.into_any()),
                     }}
                 </section>
             </main>
@@ -860,7 +939,6 @@ fn ToastHost() -> impl IntoView {
 #[component]
 fn PlatformSettings(
     meta: PlatformInfo,
-    account: RwSignal<String>,
     decl: DeclSignals,
     extra: PlatformExtra,
     cover_portrait: RwSignal<String>,
@@ -895,22 +973,6 @@ fn PlatformSettings(
     let d_limit = override_desc_limit(pid);
     let show_frames = RwSignal::new(false);
 
-    Effect::new(move |_| {
-        let list = ctx.accounts.get();
-        let current = account.get_untracked();
-        let valid = !current.is_empty() && list.iter().any(|a| a.id == current && a.platform == pid);
-        if !valid {
-            let first = list
-                .iter()
-                .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
-                .or_else(|| list.iter().find(|a| a.platform == pid));
-            match first {
-                Some(first) => account.set(first.id.clone()),
-                None => account.set(String::new()),
-            }
-        }
-    });
-
     let pick_portrait = move |_| {
         spawn_local(async move {
             match pick_file("image").await {
@@ -936,6 +998,17 @@ fn PlatformSettings(
         });
     };
 
+    let has_usable_account = move || {
+        ctx.accounts
+            .get()
+            .iter()
+            .any(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+    };
+    let go_accounts = move |_| {
+        ctx.pending_accounts_platform.set(Some(pid.to_string()));
+        ctx.view.set(View::Accounts);
+    };
+
     view! {
         <div class="settings-panel">
             <div class="settings-head">
@@ -956,49 +1029,64 @@ fn PlatformSettings(
 
             <div class="settings-section">
                 <div class="settings-label"><span>"发布账号"</span><span class="optional">"（每平台 1 个默认账号）"</span></div>
-                <div class="account-display">
-                    {move || {
-                        let list = ctx.accounts.get();
-                        match list
-                            .iter()
-                            .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
-                            .or_else(|| list.iter().find(|a| a.platform == pid))
-                        {
-                            Some(a) => {
-                                let initial = a
-                                    .account_name
-                                    .chars()
-                                    .next()
-                                    .map(|c| c.to_string())
-                                    .unwrap_or_else(|| "?".into())
-                                    .to_uppercase();
-                                let cls = if a.has_cookie && a.status != "invalid" {
-                                    "badge badge-valid"
-                                } else {
-                                    account_status_class(&a.status)
-                                };
-                                let status_text = if a.has_cookie {
-                                    account_status_label(&a.status)
-                                } else {
-                                    "未登录"
-                                };
-                                view! {
-                                    <span class="account-avatar small">{initial}</span>
-                                    <span class="account-display-main">
-                                        <b>{a.account_name.clone()}</b>
-                                        <span class=cls>{status_text}</span>
-                                    </span>
-                                }.into_any()
+                <div class="account-display-row">
+                    <div class="account-display">
+                        {move || {
+                            let list = ctx.accounts.get();
+                            match list
+                                .iter()
+                                .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+                                .or_else(|| list.iter().find(|a| a.platform == pid))
+                            {
+                                Some(a) => {
+                                    let initial = a
+                                        .account_name
+                                        .chars()
+                                        .next()
+                                        .map(|c| c.to_string())
+                                        .unwrap_or_else(|| "?".into())
+                                        .to_uppercase();
+                                    let cls = if a.has_cookie && a.status != "invalid" {
+                                        "badge badge-valid"
+                                    } else {
+                                        account_status_class(&a.status)
+                                    };
+                                    let status_text = if a.has_cookie {
+                                        account_status_label(&a.status)
+                                    } else {
+                                        "未登录"
+                                    };
+                                    view! {
+                                        <span class="account-avatar small">{initial}</span>
+                                        <span class="account-display-main">
+                                            <b>{a.account_name.clone()}</b>
+                                            <span class=cls>{status_text}</span>
+                                        </span>
+                                    }.into_any()
+                                }
+                                None => view! {
+                                    <span class="account-display-empty">"未登录账号，发布前需扫码登录"</span>
+                                }.into_any(),
                             }
-                            None => view! {
-                                <span class="account-display-empty">"未登录账号，请先到「账号矩阵」扫码登录"</span>
-                            }.into_any(),
-                        }
+                        }}
+                    </div>
+                    {move || {
+                        (!has_usable_account()).then(|| view! {
+                            <button
+                                type="button"
+                                class="btn btn-ghost btn-sm account-login-btn"
+                                title="前往账号矩阵扫码登录（返回后发布页内容会保留）"
+                                on:click=go_accounts
+                            >
+                                <Icon name="users"/>
+                                "去登录"
+                            </button>
+                        })
                     }}
                 </div>
             </div>
 
-            <div class="settings-section">
+            <div class="settings-section" id="platform-cover-section">
                 <div class="settings-label"><span>"封面"</span><span class="optional">"（四平台共用当前首图）"</span></div>
                 <div class="rmb-cover-row">
                     <div class="rmb-cover-box">
@@ -1112,7 +1200,7 @@ fn PlatformSettings(
                 }}
             </div>
 
-            <div class="settings-section">
+            <div class="settings-section" id="platform-title-section">
                 <div class="settings-label"><span>"平台独立标题"</span><span class="optional">"（选填）"</span></div>
                 <div class="input-counter-row">
                     <input
@@ -1147,7 +1235,7 @@ fn PlatformSettings(
                 <div class="rmb-hint orange">"若平台独立视频简介为空，将使用默认视频简介"</div>
             </div>
 
-            <div class="settings-section">
+            <div class="settings-section" id="platform-decl-section">
                 <div class="settings-label"><span>"作品类型与声明"</span><span class="optional">"（按平台真实字段）"</span></div>
                 {if supports_video_type {
                     Some(view! {
@@ -1361,6 +1449,7 @@ fn PublishView() -> impl IntoView {
     let acc_tencent = RwSignal::new(String::new());
     let acc_weibo = RwSignal::new(String::new());
     let submitting = RwSignal::new(false);
+    let submitted_count = RwSignal::new(Option::<usize>::None);
     let decls = AllDecls::new();
     let extras = AllExtras::new();
     let active_platform = RwSignal::new("douyin".to_string());
@@ -1370,7 +1459,37 @@ fn PublishView() -> impl IntoView {
     let editor_saving = RwSignal::new(false);
     let editor_error = RwSignal::new(Option::<String>::None);
 
-    let pick_video = move |_| {
+    // 默认发布账号：四平台统一在发布页初始化/纠正，不依赖当前打开的是哪个平台面板
+    // （每平台固定 1 个账号；账号列表刷新后自动选择可用账号，失效账号仍展示但会被拦截）
+    Effect::new(move |_| {
+        let list = ctx.accounts.get();
+        for (pid, sig) in [
+            ("douyin", acc_douyin),
+            ("kuaishou", acc_kuaishou),
+            ("tencent", acc_tencent),
+            ("weibo", acc_weibo),
+        ] {
+            let current = sig.get_untracked();
+            let valid_current = !current.is_empty()
+                && list
+                    .iter()
+                    .any(|a| a.id == current && a.platform == pid && a.has_cookie && a.status != "invalid");
+            if valid_current {
+                continue;
+            }
+            let next = list
+                .iter()
+                .find(|a| a.platform == pid && a.has_cookie && a.status != "invalid")
+                .or_else(|| list.iter().find(|a| a.platform == pid))
+                .map(|a| a.id.clone())
+                .unwrap_or_default();
+            if next != current {
+                sig.set(next);
+            }
+        }
+    });
+
+    let pick_video_action = move || {
         spawn_local(async move {
             match pick_file("video").await {
                 Ok(Some(path)) => {
@@ -1402,7 +1521,8 @@ fn PublishView() -> impl IntoView {
             }
         });
     };
-    let add_tags = move |_| {
+    let pick_video = move |_| pick_video_action();
+    let add_tags_action = move || {
         let raw = tag_input.get_untracked();
         if raw.trim().is_empty() {
             return;
@@ -1428,6 +1548,7 @@ fn PublishView() -> impl IntoView {
             show_toast(&ctx, "error", "最多添加 9 个话题标签");
         }
     };
+    let add_tags = move |_| add_tags_action();
 
     // 打开自定义编辑器：预填「已保存自定义 → 否则系统默认」的四平台映射
     let open_preset_editor = move |kind: PresetKind| {
@@ -1535,10 +1656,178 @@ fn PublishView() -> impl IntoView {
             .count()
     };
 
+    // 实时发布前检查：Dock 中展示可点击的处理项，避免点提交后才发现缺失
+    let compute_blockers = move || -> Vec<PublishBlocker> {
+        let mut issues: Vec<PublishBlocker> = Vec::new();
+        let video = video_path.get();
+        if video.trim().is_empty() {
+            issues.push(PublishBlocker {
+                text: "选择视频素材".into(),
+                action: "video".into(),
+            });
+        } else if video_analyzing.get() {
+            issues.push(PublishBlocker {
+                text: "正在分析视频并生成封面…".into(),
+                action: String::new(),
+            });
+        }
+        let selected: [(&'static str, bool, String); 4] = [
+            ("douyin", sel_douyin.get(), acc_douyin.get()),
+            ("kuaishou", sel_kuaishou.get(), acc_kuaishou.get()),
+            ("tencent", sel_tencent.get(), acc_tencent.get()),
+            ("weibo", sel_weibo.get(), acc_weibo.get()),
+        ];
+        if !selected.iter().any(|(_, on, _)| *on) {
+            issues.push(PublishBlocker {
+                text: "至少选择一个发布平台".into(),
+                action: String::new(),
+            });
+        }
+        let accounts = ctx.accounts.get();
+        for (pid, on, acc_id) in &selected {
+            if !*on {
+                continue;
+            }
+            let label = platform_label(pid);
+            let usable = accounts.iter().any(|a| {
+                a.id == *acc_id && a.platform == *pid && a.has_cookie && a.status != "invalid"
+            });
+            if !usable {
+                let has_any = accounts.iter().any(|a| a.platform == *pid);
+                issues.push(PublishBlocker {
+                    text: if has_any {
+                        format!("{label}登录已失效 · 去重新登录")
+                    } else {
+                        format!("{label}未登录 · 去扫码登录")
+                    },
+                    action: format!("accounts:{pid}"),
+                });
+            }
+        }
+        if sel_weibo.get() && cover_portrait.get().trim().is_empty() {
+            issues.push(PublishBlocker {
+                text: "微博需要封面图 · 选择视频自动抓取或上传".into(),
+                action: "platform:weibo:cover".into(),
+            });
+        }
+        if schedule_enabled.get() && schedule.get().trim().is_empty() {
+            issues.push(PublishBlocker {
+                text: "定时发布未选择时间".into(),
+                action: "schedule".into(),
+            });
+        }
+        let default_title = title.get().trim().to_string();
+        for (pid, on, _) in &selected {
+            if !*on {
+                continue;
+            }
+            let label = platform_label(pid);
+            let override_title = extras
+                .for_platform(pid)
+                .map(|e| e.title.get().trim().to_string())
+                .unwrap_or_default();
+            let effective_title = if override_title.is_empty() {
+                default_title.clone()
+            } else {
+                override_title
+            };
+            if let Some(limit) = platform_title_limit(pid) {
+                if effective_title.chars().count() > limit {
+                    issues.push(PublishBlocker {
+                        text: format!("{label}标题超过 {limit} 字 · 去调整"),
+                        action: format!("platform:{pid}:title"),
+                    });
+                }
+            }
+            if let Some(decl) = decls.for_platform(pid) {
+                if decl.content.get().trim().is_empty() {
+                    issues.push(PublishBlocker {
+                        text: format!("{label}未选择作品类型/声明"),
+                        action: format!("platform:{pid}:decl"),
+                    });
+                }
+            }
+        }
+        if sel_weibo.get() && decls.weibo.video_type.get().trim().is_empty() {
+            issues.push(PublishBlocker {
+                text: "微博未选择视频类型".into(),
+                action: "platform:weibo:decl".into(),
+            });
+        }
+        if sel_tencent.get() {
+            let td = decls.tencent;
+            let content = td.content.get();
+            if content == "内容为转载" && td.is_original.get() {
+                issues.push(PublishBlocker {
+                    text: "视频号：转载标注与原创声明冲突".into(),
+                    action: "platform:tencent:decl".into(),
+                });
+            }
+            if td.is_original.get() && td.original_category.get().trim().is_empty() {
+                issues.push(PublishBlocker {
+                    text: "视频号：开启原创需选择原创类型".into(),
+                    action: "platform:tencent:decl".into(),
+                });
+            }
+            if content == "内容为自行拍摄" {
+                let missing_date = td.shoot_date.get().trim().is_empty();
+                let missing_region = split_region(&td.shoot_region.get()).is_empty();
+                if missing_date || missing_region {
+                    issues.push(PublishBlocker {
+                        text: "视频号：自行拍摄需填写日期与地点".into(),
+                        action: "platform:tencent:decl".into(),
+                    });
+                }
+            }
+        }
+        issues
+    };
+
+    let handle_issue = move |action: String| {
+        if action.is_empty() {
+            return;
+        }
+        if action == "video" {
+            pick_video_action();
+            return;
+        }
+        if let Some(pid) = action.strip_prefix("accounts:") {
+            let pid = pid.to_string();
+            active_platform.set(pid.clone());
+            ctx.pending_accounts_platform.set(Some(pid));
+            ctx.view.set(View::Accounts);
+            return;
+        }
+        if let Some(rest) = action.strip_prefix("platform:") {
+            let mut parts = rest.splitn(2, ':');
+            let pid = parts.next().unwrap_or("").to_string();
+            let section = parts.next().unwrap_or("");
+            active_platform.set(pid);
+            scroll_to_id("platform-studio");
+            if !section.is_empty() {
+                let target = match section {
+                    "cover" => "platform-cover-section",
+                    "title" => "platform-title-section",
+                    _ => "platform-decl-section",
+                };
+                spawn_local(async move {
+                    // 等平台面板切换渲染后再滚动到具体字段
+                    gloo_timers::future::TimeoutFuture::new(70).await;
+                    scroll_to_id(target);
+                });
+            }
+            return;
+        }
+        if action == "schedule" {
+            scroll_to_id("schedule-field");
+        }
+    };
+
     let submit = move |_| {
         if submitting.get_untracked() {
             return;
         }
+        submitted_count.set(None);
         let video = video_path.get_untracked();
         if video.trim().is_empty() {
             show_toast(&ctx, "error", "请先选择要发布的视频文件");
@@ -1563,7 +1852,9 @@ fn PublishView() -> impl IntoView {
                 continue;
             }
             let valid = !acc_id.is_empty()
-                && accs.iter().any(|a| a.id == acc_id && a.platform == pid && a.has_cookie);
+                && accs
+                    .iter()
+                    .any(|a| a.id == acc_id && a.platform == pid && a.has_cookie && a.status != "invalid");
             if valid {
                 chosen.push((pid, acc_id));
             } else {
@@ -1733,10 +2024,12 @@ fn PublishView() -> impl IntoView {
             });
             match submit_publish(req).await {
                 Ok(res) => {
+                    let n = res.task_ids.len();
+                    submitted_count.set(Some(n));
                     show_toast(
                         &ctx,
                         "success",
-                        &format!("已提交 {} 个发布任务，可在任务中心查看进度", res.task_ids.len()),
+                        &format!("已提交 {} 个发布任务，可在任务中心查看进度", n),
                     );
                     refresh_tasks(ctx);
                     submitting.set(false);
@@ -1883,13 +2176,21 @@ fn PublishView() -> impl IntoView {
                                 <div class="video-pick-path">
                                     {move || {
                                         let p = video_path.get();
-                                        if p.is_empty() { "点击右侧按钮选择本地视频，或拖放文件到窗口".to_string() } else { p }
+                                        if p.is_empty() { "点击右侧按钮选择本地视频（mp4 / mov），选择后自动分析".to_string() } else { p }
                                     }}
                                 </div>
                             </div>
-                            <button class="btn btn-ghost" on:click=pick_video>
+                            <button class="btn btn-ghost" disabled=move || video_analyzing.get() on:click=pick_video>
                                 <Icon name="upload"/>
-                                {move || if video_path.get().is_empty() { "选择视频" } else { "更换视频" }}
+                                {move || {
+                                    if video_analyzing.get() {
+                                        "分析中…".to_string()
+                                    } else if video_path.get().is_empty() {
+                                        "选择视频".to_string()
+                                    } else {
+                                        "更换视频".to_string()
+                                    }
+                                }}
                             </button>
                         </div>
                         {move || {
@@ -2016,15 +2317,21 @@ fn PublishView() -> impl IntoView {
                                 <input
                                     class="input"
                                     type="text"
-                                    placeholder="输入话题后点击添加（空格 / 逗号可一次添加多个，不带 #）"
+                                    placeholder="输入话题后按 Enter 或点击添加（空格 / 逗号可一次添加多个，不带 #）"
                                     prop:value=move || tag_input.get()
                                     on:input=move |ev| tag_input.set(event_target_value(&ev))
+                                    on:keydown=move |ev| {
+                                        if ev.key() == "Enter" {
+                                            ev.prevent_default();
+                                            add_tags_action();
+                                        }
+                                    }
                                 />
                                 <button class="btn btn-ghost" on:click=add_tags>"添加"</button>
                             </div>
                             <div class="rmb-hint">"话题标签最多 9 个，会作为平台话题提交；重复标签自动忽略。"</div>
                         </div>
-                        <div class="field schedule-field">
+                        <div class="field schedule-field" id="schedule-field">
                             <label class="check-wrap small">
                                 <input
                                     type="checkbox"
@@ -2040,18 +2347,56 @@ fn PublishView() -> impl IntoView {
                                 prop:value=move || schedule.get()
                                 on:input=move |ev| schedule.set(event_target_value(&ev))
                             />
+                            <div class="schedule-presets">
+                                <span class="schedule-preset-label">"快捷时间"</span>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_one_hour_later());
+                                        schedule_enabled.set(true);
+                                    }
+                                >"1 小时后"</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_next_hour(20));
+                                        schedule_enabled.set(true);
+                                    }
+                                >{next_evening_label}</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_at_next(1, 10));
+                                        schedule_enabled.set(true);
+                                    }
+                                >"明天 10:00"</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn ghost"
+                                    on:click=move |_| schedule.set(String::new())
+                                >"清空"</button>
+                            </div>
                         </div>
                     </section>
                 </div>
 
                 <div class="col-right">
-                    <section class="card sticky-card platform-studio">
+                    <section class="card sticky-card platform-studio" id="platform-studio">
                         <div class="studio-head">
                             <div>
                                 <div class="card-kicker">"PLATFORM SETTINGS"</div>
                                 <div class="studio-title">"发布设置"</div>
                             </div>
-                            <div class="studio-sub">"勾选平台，点击图标切换专属设置"</div>
+                            <div class="studio-sub">
+                                {move || format!(
+                                    "已选 {}/{} 平台 · 点击图标切换设置",
+                                    selected_count(),
+                                    ctx.platforms.get().len()
+                                )}
+                            </div>
                         </div>
                         <div class="studio-main">
                             <div class="studio-rail">
@@ -2061,8 +2406,9 @@ fn PublishView() -> impl IntoView {
                                     children={move |p| {
                                         let pid_active = p.id.clone();
                                         let pid_click = p.id.clone();
-                                        let pid_disabled = p.id.clone();
-                                        let pid_count = p.id.clone();
+                                        let pid_missing = p.id.clone();
+                                        let pid_status_cls = p.id.clone();
+                                        let pid_status_txt = p.id.clone();
                                         let pid_value = p.id.clone();
                                         let selected = match p.id.as_str() {
                                             "douyin" => sel_douyin,
@@ -2074,7 +2420,7 @@ fn PublishView() -> impl IntoView {
                                             <div
                                                 class="rail-item"
                                                 class:active=move || active_platform.get() == pid_active
-                                                class:disabled=move || ctx.accounts.get().iter().all(|a| a.platform != pid_disabled)
+                                                class:missing=move || !ctx.accounts.get().iter().any(|a| a.platform == pid_missing && a.has_cookie && a.status != "invalid")
                                                 on:click=move |_| active_platform.set(pid_click.clone())
                                             >
                                                 <input
@@ -2085,10 +2431,19 @@ fn PublishView() -> impl IntoView {
                                                 />
                                                 <span class="rail-ico" style=format!("background:{}", p.color)><PlatformLogo platform=pid_value.clone()/></span>
                                                 <span class="rail-name">{p.name.clone()}</span>
-                                                <span class="rail-count">
+                                                <span class=move || {
+                                                    let ok = ctx.accounts.get().iter().any(|a| a.platform == pid_status_cls && a.has_cookie && a.status != "invalid");
+                                                    if ok { "rail-count ready" } else { "rail-count missing" }
+                                                }>
                                                     {move || {
-                                                        let n = ctx.accounts.get().iter().filter(|a| a.platform == pid_count).count();
-                                                        if n == 0 { "未添加".to_string() } else { format!("{} 个", n) }
+                                                        let accounts = ctx.accounts.get();
+                                                        if accounts.iter().any(|a| a.platform == pid_status_txt && a.has_cookie && a.status != "invalid") {
+                                                            "已登录".to_string()
+                                                        } else if accounts.iter().any(|a| a.platform == pid_status_txt) {
+                                                            "已失效".to_string()
+                                                        } else {
+                                                            "未登录".to_string()
+                                                        }
                                                     }}
                                                 </span>
                                             </div>
@@ -2108,16 +2463,9 @@ fn PublishView() -> impl IntoView {
                                     let Some(extra) = extras.for_platform(&pid) else {
                                         return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
                                     };
-                                    let account = match pid.as_str() {
-                                        "douyin" => acc_douyin,
-                                        "kuaishou" => acc_kuaishou,
-                                        "tencent" => acc_tencent,
-                                        _ => acc_weibo,
-                                    };
                                     view! {
                                         <PlatformSettings
                                             meta=meta
-                                            account=account
                                             decl=decl
                                             extra=extra
                                             cover_portrait=cover_portrait
@@ -2135,29 +2483,95 @@ fn PublishView() -> impl IntoView {
             <div class="publish-dock">
                 <div class="publish-dock-info">
                     {move || {
-                        let over = title.get().chars().count() > 30;
-                        if over && (sel_weibo.get() || sel_douyin.get()) {
-                            view! {
-                                <div class="warn-text dock-warn">
-                                    "默认标题超过 30 字：可在右侧为抖音/微博填写「平台独立标题」，或缩短默认标题"
-                                </div>
-                            }.into_any()
+                        let issues = compute_blockers();
+                        let selected = selected_count();
+                        let (dot_cls, headline) = if video_analyzing.get() {
+                            (
+                                "dock-pulse",
+                                "正在分析视频并自动生成封面…".to_string(),
+                            )
+                        } else if issues.is_empty() {
+                            (
+                                "status-dot ready",
+                                format!("发布准备就绪 · 已选 {} 个平台", selected),
+                            )
                         } else {
-                            view! {
-                                <div class="dock-status">
-                                    <span class="live-dot"></span>
-                                    <span>{format!("已选择 {} 个平台 · 任务按顺序在后台执行", selected_count())}</span>
-                                </div>
-                            }.into_any()
+                            (
+                                "status-dot warn",
+                                format!("还有 {} 项待处理 · 已选 {} 个平台", issues.len(), selected),
+                            )
+                        };
+                        view! {
+                            <div class="dock-status-line">
+                                <span class=dot_cls></span>
+                                <span class="dock-headline">{headline}</span>
+                                {move || submitted_count.get().map(|n| view! {
+                                    <button
+                                        type="button"
+                                        class="dock-success-link"
+                                        on:click=move |_| ctx.view.set(View::Tasks)
+                                    >
+                                        {format!("已提交 {} 个任务 · 查看进度 →", n)}
+                                    </button>
+                                })}
+                            </div>
+                        }.into_any()
+                    }}
+                    {move || {
+                        let issues = compute_blockers();
+                        if video_analyzing.get() {
+                            return view! { <div class="dock-checks"></div> }.into_any();
                         }
+                        if issues.is_empty() {
+                            return view! {
+                                <div class="dock-checks">
+                                    <span class="dock-chip ok"><span class="dock-chip-dot"></span>"视频就绪"</span>
+                                    <span class="dock-chip ok"><span class="dock-chip-dot"></span>{format!("{} 个平台账号就绪", selected_count())}</span>
+                                    <span class="dock-chip ok"><span class="dock-chip-dot"></span>"声明与封面已检查"</span>
+                                    <span class="dock-chip subtle">"提交后按平台顺序在后台执行"</span>
+                                </div>
+                            }.into_any();
+                        }
+                        view! {
+                            <div class="dock-checks">
+                                <For
+                                    each={move || issues.clone()}
+                                    key=|b| format!("{}|{}", b.text, b.action)
+                                    children={move |b| {
+                                        let action = b.action.clone();
+                                        let clickable = !action.is_empty();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="dock-issue-chip"
+                                                disabled=!clickable
+                                                on:click=move |_| handle_issue(action.clone())
+                                            >
+                                                <span class="issue-dot"></span>
+                                                <span>{b.text.clone()}</span>
+                                                {clickable.then(|| view! { <span class="issue-go">"›"</span> })}
+                                            </button>
+                                        }
+                                    }}
+                                />
+                            </div>
+                        }.into_any()
                     }}
                 </div>
-                <button class="btn btn-primary btn-lg publish-btn" disabled=move || submitting.get() on:click=submit>
+                <button
+                    class="btn btn-primary btn-lg publish-btn"
+                    disabled=move || submitting.get() || video_analyzing.get() || selected_count() == 0
+                    on:click=submit
+                >
                     <Icon name="send"/>
                     <span>
                         {move || {
                             if submitting.get() {
                                 "正在提交…".to_string()
+                            } else if video_analyzing.get() {
+                                "正在生成封面…".to_string()
+                            } else if selected_count() == 0 {
+                                "请先选择发布平台".to_string()
                             } else {
                                 format!("一键发布到 {} 个平台", selected_count())
                             }
@@ -2755,7 +3169,13 @@ fn bounds_similar(a: &EmbeddedBounds, b: &EmbeddedBounds) -> bool {
 #[component]
 fn AccountsView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
-    let selected_platform = RwSignal::new("douyin".to_string());
+    // 从发布页「去账号矩阵登录」带入的平台优先，否则默认抖音
+    let initial_platform = ctx
+        .pending_accounts_platform
+        .get_untracked()
+        .unwrap_or_else(|| "douyin".to_string());
+    ctx.pending_accounts_platform.set(None);
+    let selected_platform = RwSignal::new(initial_platform);
     let selected_account = RwSignal::new(String::new());
     // 是否处于“新账号扫码登录”模式（右侧打开平台登录页，登录成功后落库为账号）
     let fresh_login = RwSignal::new(false);

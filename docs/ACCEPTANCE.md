@@ -30,6 +30,13 @@
 - [x] Worker 演练：结果 `declaration` 回显收到的声明字段（`contentDeclaration`/`videoType`/`isOriginal` 等）。
 - [x] 任务取消/重试：代码路径已实现（真实取消会终止 worker 进程组）。
 - [x] MCP stdio：`initialize`、`tools/list`（8 个工具）、`platform_list`（含声明选项与预设断言）、`account_list`、`video_publish` 参数错误、`task_list`、`publish_history`。
+- [x] 发布交互优化（无头 Chromium + mock Tauri IPC，`scripts/screenshot_ui.py`，不访问平台/不写应用数据，生成 `docs/screenshots/` 5 张 1400×880 截图）：
+  - 发布前检查 Dock：实时汇总未选视频 / 未选平台 / 账号未登录或失效 / 微博缺封面 / 标题超限 / 声明缺失或冲突 / 定时未选时间等；全部可点击定位（`video` 触发选视频、`accounts:<pid>` 跳转账号矩阵并带入平台、`platform:<pid>:<section>` 切换平台并滚动到封面/标题/声明字段、`schedule` 滚动到定时字段）；无待处理项时显示绿色检查 chips；提交成功后显示「已提交 N 个任务 · 查看进度」入口。
+  - 默认发布账号四平台统一初始化：`PublishView` 顶层 Effect 监听账号列表，mock 补齐四平台账号后 4 个平台栏均变为「已登录」且可提交 4 个任务（修复此前仅当前打开的平台面板初始化账号、其他平台 `acc_*` 为空导致误判/提交失败的问题）。
+  - 待处理项点击回归：35 字默认标题时 Dock 出现「抖音/微博标题超过 30 字」，点击抖音项后平台栏切到抖音、发布设置面板内滚到 `#platform-title-section`（实测 `.platform-studio.scrollTop = 272`，标题段位于可视区内）；点击快手「去登录」进入账号矩阵并选中快手。
+  - 发布页保活：切到账号矩阵再返回发布中心，视频/标题/平台选择与当前平台 Tab 状态保留（`.view-keepalive.view-hidden` 仅隐藏不卸载）。
+  - 粘性发布设置面板：1400×880 实测 `.content` 滚动 420px 后 `.platform-studio` 保持 sticky（内容区 top 82 / 卡片 top 86 / 卡片 bottom 762，位于 Dock top 796 之上），内部 `scrollHeight 946 > clientHeight 674` 可独立滚动；窗口 ≤1180px 单列布局时恢复静态自然高度。
+  - 最小窗口 1120×720 布局无横向溢出：平台设置单列展开、Dock 待处理 chips 自动换行；视频分析期间禁用「更换视频」按钮；未勾选任何平台时发布按钮禁用并显示「请先选择发布平台」；话题输入支持 Enter 添加，定时提供「1 小时后 / 今晚 20:00 / 明天 10:00 / 清空」快捷项（20:00 已过时顺延到明晚）。
 - [x] 无 Go / Vue / Node / Electron / Flask / CloakBrowser 依赖；作品类型/声明自动化参考 QianFan-Sync 的交互流程与选择器（Apache-2.0），已在 `NOTICE` 归属。
 
 ## B. 真实账号实发验收（待测试账号）
