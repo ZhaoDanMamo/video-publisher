@@ -76,8 +76,17 @@ rsync -a \
   --exclude '*.pyc' \
   --exclude '.github' \
   --exclude 'media' \
+  --exclude '.DS_Store' \
+  --exclude 'logs' \
+  --exclude 'cookies' \
   "$ROOT/worker/upstream/social-auto-upload/" \
   "$RES/worker/upstream/social-auto-upload/"
+mkdir -p \
+  "$RES/worker/upstream/social-auto-upload/logs" \
+  "$RES/worker/upstream/social-auto-upload/cookies/douyin_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/ks_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/tencent_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/weibo_uploader"
 cp "$ROOT/worker/upstream/UPSTREAM_COMMIT" "$RES/worker/upstream/UPSTREAM_COMMIT"
 
 echo "==> 复制 Python runtime"

@@ -286,9 +286,15 @@ async def _seed_context(context: Any, seed_path: Path | None) -> None:
 def profile_dir_for(data_dir: Path | str, platform: str, account_name: str, account_id: str | None = None) -> Path:
     """计算账号专属档案目录；优先用 accountId（与 Rust 删除账号时的清理规则一致）。"""
     if account_id:
-        key = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in str(account_id))
+        key = "".join(
+            ch if (ch.isascii() and ch.isalnum()) or ch in ("-", "_", ".") else "_"
+            for ch in str(account_id)
+        )
     else:
-        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in str(account_name))
+        safe_name = "".join(
+            ch if (ch.isascii() and ch.isalnum()) or ch in ("-", "_", ".") else "_"
+            for ch in str(account_name)
+        )
         key = f"name_{safe_name}"
     return Path(data_dir).resolve() / "browser_profiles" / f"{platform}_{key}"
 

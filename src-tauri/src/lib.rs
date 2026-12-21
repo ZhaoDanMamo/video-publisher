@@ -397,6 +397,8 @@ async fn pick_file(app: tauri::AppHandle, kind: Option<String>) -> AppResult<Opt
         Some("video") => "选择视频文件",
         _ => "选择文件",
     };
+    // blocking_pick_file 内部通过 run_on_main_thread 弹窗并同步等待结果，必须放在 async
+    // 命令（非主线程）里调用，否则 Windows 上主线程执行同步命令时会死锁。
     let picked = app.dialog().file().set_title(title).blocking_pick_file();
     match picked {
         Some(fp) => match fp.into_path() {

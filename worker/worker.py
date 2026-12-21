@@ -24,8 +24,29 @@ from typing import Any, Callable
 # 这样上游库里的 print / 日志不会污染 JSON Lines 协议。
 # ---------------------------------------------------------------------------
 _PROTO_FD = os.dup(1)
-_PROTO_OUT = os.fdopen(_PROTO_FD, "w", encoding="utf-8", buffering=1)
-os.dup2(2, 1)
+_PROTO_OUT = os.fdopen(_PROTO_FD, "w", encoding="utf-8", buffering=1, newline="\n")
+# Windows GUI 进程无控制台时，子进程的 stderr 可能是 None/无效句柄；先兜底到 devnull，
+# 避免 os.dup2(2, 1) 抛 OSError 或上游日志打印失败。
+if sys.stderr is None:
+    try:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", buffering=1)
+    except OSError:
+        sys.stderr = None
+if sys.stderr is not None:
+    try:
+        os.dup2(sys.stderr.fileno(), 2)
+    except OSError:
+        pass
+try:
+    os.dup2(2, 1)
+except OSError:
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull_fd, 1)
+    finally:
+        os.close(devnull_fd)
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8", buffering=1)
 # 同步替换 Python 层的 sys.stdout，确保 print() 走 stderr。
 sys.stdout = sys.stderr
 
@@ -109,7 +130,12 @@ def now_iso() -> str:
 
 
 def account_cookie_file(platform: str, account_name: str) -> Path:
-    safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in account_name)
+    # 与 Rust 侧 sanitize_account_name（仅 ASCII 字母数字/-/_/.）保持完全一致，
+    # 避免非 ASCII 账号名在两端得到不同文件名。
+    safe_name = "".join(
+        ch if (ch.isascii() and ch.isalnum()) or ch in ("-", "_", ".") else "_"
+        for ch in account_name
+    )
     return DATA_DIR / "cookies" / f"{platform}_{safe_name}.json"
 
 
@@ -131,12 +157,60 @@ def upstream_commit() -> str:
         return "unknown"
 
 
+def _bundled_chromium_executable() -> str | None:
+    """定位随应用打包的 Chromium，避免上游在 Windows 上回退到系统 Chrome。"""
+    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if not base:
+        return None
+    root = Path(base)
+    if not root.is_dir():
+        return None
+    patterns = (
+        "chromium-*/chrome-win64/chrome.exe",
+        "chromium-*/chrome-win/chrome.exe",
+        "chromium-*/chrome-linux*/chrome",
+        "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+    )
+    for pattern in patterns:
+        for candidate in sorted(root.glob(pattern)):
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def ensure_upstream_on_path() -> None:
     if str(UPSTREAM_DIR) not in sys.path:
         sys.path.insert(0, str(UPSTREAM_DIR))
     os.environ.setdefault("VIDEO_PUBLISHER_DATA_DIR", str(DATA_DIR))
     # 上游 conf.py 从环境变量读取 BASE_DIR；在 import 之前设置。
     os.environ["VIDEO_PUBLISHER_DATA_DIR"] = str(DATA_DIR)
+    # 上游多个 __init__.py / utils/log.py 在 import 时会直接向 BASE_DIR 下创建
+    # logs、cookies 子目录（父目录不存在会抛 FileNotFoundError）。干净克隆/首次运行时
+    # 这些被 .gitignore 忽略的目录并不存在，必须在导入上游模块前先建好。
+    for rel in (
+        "logs",
+        "cookies",
+        "cookies/douyin_uploader",
+        "cookies/ks_uploader",
+        "cookies/tencent_uploader",
+        "cookies/weibo_uploader",
+    ):
+        try:
+            (UPSTREAM_DIR / rel).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    # 视频号上游默认使用 channel="chrome"（依赖系统安装的 Chrome）；Windows 测试机
+    # 未必安装 Chrome。统一指向随应用打包的 Chromium，保持“只使用内置浏览器”。
+    try:
+        import conf  # type: ignore
+
+        if not getattr(conf, "LOCAL_CHROME_PATH", ""):
+            bundled = _bundled_chromium_executable()
+            if bundled:
+                conf.LOCAL_CHROME_PATH = bundled
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------

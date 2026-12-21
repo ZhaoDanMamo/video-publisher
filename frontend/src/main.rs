@@ -258,7 +258,10 @@ fn work_status_badge(work: &PlatformWork) -> (String, &'static str) {
 }
 
 fn file_name(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_string()
+    path.rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(path)
+        .to_string()
 }
 
 fn short_time(iso: &str) -> String {

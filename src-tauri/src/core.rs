@@ -755,10 +755,9 @@ impl Core {
             "count": count,
             "thumbnails": thumbnails,
         });
-        let mut child = std::process::Command::new(&self.worker.python)
-            .arg(&script)
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
+        let mut child = self
+            .worker
+            .script_command(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2192,7 +2191,6 @@ fn merge_refreshed_publish_status(result: &mut Value, new_status: Value) -> Valu
 }
 
 struct ProfileFileLock {
-    #[cfg(unix)]
     _file: std::fs::File,
 }
 
@@ -2221,6 +2219,13 @@ fn try_acquire_file_lock(path: &Path) -> Option<ProfileFileLock> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
+    #[cfg(windows)]
+    {
+        // Windows 没有 flock：以独占共享模式打开锁文件（share_mode(0)），其他进程/句柄
+        // 再次打开会收到 sharing violation；文件句柄关闭时自动释放。
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
     let file = opts.open(path).ok()?;
     #[cfg(unix)]
     {
@@ -2228,13 +2233,8 @@ fn try_acquire_file_lock(path: &Path) -> Option<ProfileFileLock> {
         if rc != 0 {
             return None;
         }
-        Some(ProfileFileLock { _file: file })
     }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        Some(ProfileFileLock {})
-    }
+    Some(ProfileFileLock { _file: file })
 }
 
 struct PidFileGuard {
@@ -2280,6 +2280,26 @@ fn process_command_contains(pid: u32, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn process_command_contains(pid: u32, needle: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let script = format!(
+        "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' -ErrorAction SilentlyContinue; if ($p) {{ $p.CommandLine }}"
+    );
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    cmd.creation_flags(0x0800_0000);
+    cmd.output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(needle))
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_command_contains(_pid: u32, _needle: &str) -> bool {
+    false
+}
+
 /// 启动时清理崩溃遗留的发布 worker 进程组：只处理任务已非 running 的 pid 文件（或超过 45 分钟）。
 fn cleanup_orphan_workers(conn: &Connection, data_dir: &Path) {
     let dir = data_dir.join("workers");
@@ -2311,12 +2331,9 @@ fn cleanup_orphan_workers(conn: &Connection, data_dir: &Path) {
             .map(|d| d > Duration::from_secs(45 * 60))
             .unwrap_or(false);
         if status.as_deref() != Some("running") || age_old {
-            #[cfg(unix)]
-            {
-                if process_command_contains(pid, "worker.py") {
-                    terminate_process_group(pid);
-                    eprintln!("[core] terminated orphan worker process group pid={pid} task={task_id}");
-                }
+            if process_command_contains(pid, "worker.py") {
+                terminate_process_group(pid);
+                eprintln!("[core] terminated orphan worker process group pid={pid} task={task_id}");
             }
             let _ = std::fs::remove_file(&path);
         }
@@ -3373,7 +3390,9 @@ for i in range(12):
     w.write(frame)
 w.release()
 "#;
-        let status = std::process::Command::new(&core.worker.python)
+        let status = core
+            .worker
+            .python_command()
             .arg("-c")
             .arg(py)
             .arg(&video)

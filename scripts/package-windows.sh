@@ -154,7 +154,15 @@ cp "$EXE" "$APP/video-publisher.exe"
 cp "$ROOT"/worker/*.py "$RES/worker/"
 rsync -a \
   --exclude '.git' --exclude '__pycache__' --exclude '*.pyc' --exclude '.github' --exclude 'media' \
+  --exclude '.DS_Store' --exclude 'logs' --exclude 'cookies' \
   "$ROOT/worker/upstream/social-auto-upload/" "$RES/worker/upstream/social-auto-upload/"
+# 上游运行时会向 BASE_DIR 下写 logs / cookies；打包时排除本地开发残留并预建空目录。
+mkdir -p \
+  "$RES/worker/upstream/social-auto-upload/logs" \
+  "$RES/worker/upstream/social-auto-upload/cookies/douyin_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/ks_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/tencent_uploader" \
+  "$RES/worker/upstream/social-auto-upload/cookies/weibo_uploader"
 cp "$ROOT/worker/upstream/UPSTREAM_COMMIT" "$RES/worker/upstream/UPSTREAM_COMMIT"
 cp -R "$PY_DIR" "$RES/runtime/python"
 cp -R "$SITE_DIR" "$RES/runtime/site-packages"
@@ -180,6 +188,7 @@ cat > "$APP/README-Windows.txt" <<'EOF'
 
 自检（可选，命令提示符）：
   video-publisher.exe --self-check
+  结果同时写入 %APPDATA%\com.videopublisher.app\self-check.json（命令行未显示时直接查看该文件）
 
 MCP：
   在支持 stdio 的 MCP 客户端配置 command=video-publisher.exe, args=["--mcp"]。
