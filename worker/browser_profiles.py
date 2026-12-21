@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -69,19 +70,40 @@ def apply_persistent_profile(profile_dir: Path | str, seed_state: Path | str | N
 def _patched_async_playwright(*args: Any, **kwargs: Any):
     if _ORIGINAL_ASYNC_PLAYWRIGHT is None:
         raise RuntimeError("browser_profiles: persistent profile patch not initialized")
-    return _AsyncPlaywrightCM(_ORIGINAL_ASYNC_PLAYWRIGHT(*args, **kwargs))
+    return _AsyncPlaywrightCM(_ORIGINAL_ASYNC_PLAYWRIGHT(*args, **kwargs), _PROFILE_DIR, _SEED_FILE)
+
+
+def _prefer_bundled_chromium(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """优先使用随应用打包的 Chromium，避免 channel 解析或依赖系统 Chrome。"""
+    if kwargs.get("executable_path"):
+        return kwargs
+    bundled = os.environ.get("VIDEO_PUBLISHER_BUNDLED_CHROMIUM", "").strip()
+    channel = kwargs.get("channel")
+    if bundled and channel in ("chromium", "chrome"):
+        opts = dict(kwargs)
+        opts.pop("channel", None)
+        opts["executable_path"] = bundled
+        return opts
+    return kwargs
 
 
 class _AsyncPlaywrightCM:
-    def __init__(self, inner: Any):
+    def __init__(self, inner: Any, profile_dir: Any = None, seed_file: Any = None):
         self._inner = inner
+        self._profile_dir = profile_dir
+        self._seed_file = seed_file
 
     async def __aenter__(self) -> "_PlaywrightProxy":
         playwright = await self._inner.__aenter__()
-        return _PlaywrightProxy(playwright, _PROFILE_DIR, _SEED_FILE)
+        return _PlaywrightProxy(playwright, self._profile_dir, self._seed_file)
 
     async def __aexit__(self, exc_type, exc, tb):
         return await self._inner.__aexit__(exc_type, exc, tb)
+
+    async def start(self) -> "_PlaywrightProxy":
+        """兼容 `await async_playwright().start()` 的调用方式（works.py 等）。"""
+        playwright = await self._inner.start()
+        return _PlaywrightProxy(playwright, self._profile_dir, self._seed_file)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -108,10 +130,15 @@ class _BrowserTypeProxy:
         self._seed_file = seed_file
 
     async def launch(self, **kwargs: Any) -> "_PersistentBrowserProxy":
-        return _PersistentBrowserProxy(self._inner, self._profile_dir, self._seed_file, kwargs)
+        opts = _prefer_bundled_chromium(dict(kwargs))
+        return _PersistentBrowserProxy(self._inner, self._profile_dir, self._seed_file, opts)
+
+    async def launch_persistent_context(self, user_data_dir: Any, **kwargs: Any) -> Any:
+        opts = _prefer_bundled_chromium(dict(kwargs))
+        return await self._inner.launch_persistent_context(user_data_dir, **opts)
 
     def __getattr__(self, name: str) -> Any:
-        # connect_over_cdp / launch_persistent_context 等保持原样透传
+        # connect_over_cdp 等保持原样透传
         return getattr(self._inner, name)
 
 
@@ -167,7 +194,7 @@ class _PersistentBrowserProxy:
             raise RuntimeError("browser_profiles: profile_dir 未配置")
         self._profile_dir.mkdir(parents=True, exist_ok=True)
 
-        # 上游传入的 storage_state 用作“种子”；持久化档案已有的 Cookie 优先。
+        # 上游传入的 storage_state 用作“种子”；持久化档案已有的同名 Cookie 优先。
         seed_kwarg = kwargs.pop("storage_state", None)
         seed_path: Path | None = None
         if isinstance(seed_kwarg, (str, Path)) and str(seed_kwarg):
@@ -239,6 +266,24 @@ async def _seed_context(context: Any, seed_path: Path | None) -> None:
         return
 
     cookies = [c for c in (data.get("cookies") or []) if isinstance(c, dict) and c.get("name")]
+    if cookies and os.name == "nt":
+        # 兼容修复前 Windows 内嵌浏览器保存的旧登录态：cookie::Cookie::domain() 丢掉了
+        # 前导点，Playwright 会把 douyin.com/sessionid 当 host-only，不随
+        # creator.douyin.com 子域发送。这里在种子导入时补回前导点（不影响新数据）。
+        normalized: list[dict[str, Any]] = []
+        for c in cookies:
+            domain = str(c.get("domain") or "").strip()
+            if (
+                domain
+                and not domain.startswith(".")
+                and "." in domain
+                and ":" not in domain
+                and not all(part.isdigit() for part in domain.split(".") if part)
+            ):
+                c = dict(c)
+                c["domain"] = "." + domain
+            normalized.append(c)
+        cookies = normalized
     if cookies:
         existing_keys: set[tuple[Any, Any, Any]] = set()
         try:
@@ -259,7 +304,7 @@ async def _seed_context(context: Any, seed_path: Path | None) -> None:
                     try:
                         await context.add_cookies([c])
                     except Exception as exc:  # noqa: BLE001
-                        _log(f"导入 Cookie 失败「{c.get('name')}」：{exc}")
+                        _log(f"导入 Cookie 失败「{c.get('name')}」(domain={c.get('domain')})：{exc}")
 
     for origin in data.get("origins") or []:
         if not isinstance(origin, dict):

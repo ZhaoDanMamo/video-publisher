@@ -9,7 +9,7 @@
 ![Leptos](https://img.shields.io/badge/Leptos-0.8%20WASM-e11d48.svg)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%209%20tools-6366f1.svg)
-![Status](https://img.shields.io/badge/status-v0.1.0--dev-f59e0b.svg)
+![Status](https://img.shields.io/badge/status-v0.1.1--dev-f59e0b.svg)
 
 ![融媒发布台 · 发布中心](docs/screenshots/publish-ready.png)
 
@@ -19,7 +19,7 @@
 
 **融媒发布台（video-publisher）** 是一个本地优先的 macOS 桌面应用：上传一条视频，自动抓取候选封面，分别设置四个平台的标题、简介、话题、定时与作品类型声明，然后一键提交多平台发布任务。所有业务逻辑与数据都在本机完成——Rust 负责界面通信、SQLite、任务队列、Cookie 加密与 MCP，Python Worker 只负责无界面浏览器自动化，不监听任何本地端口。
 
-- **当前版本**：`v0.1.0-dev`（M0 + 首个可运行纵向切片，已具备自包含 macOS 打包能力）。
+- **当前版本**：`v0.1.1-dev`（Windows x64 安装包与便携版、macOS 自包含打包）。
 - **支持平台**：抖音、快手、视频号、微博（视频发布）。
 - **目标平台**：macOS 11+（Apple Silicon）。Windows 版本尚未移植，适配方案见 [`docs/PACKAGING.md`](docs/PACKAGING.md)。
 - **当前验证状态**：演练模式全流程、Rust/Worker/MCP 自动化测试与界面截图回归均已跑通；四平台真实登录页二维码、内嵌浏览器加载真实页面与抖音账号登录态注入/回写已实测；**真实账号的完整扫码登录与真实发布尚未实发验证**，清单见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。

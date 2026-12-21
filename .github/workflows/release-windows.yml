@@ -78,7 +78,14 @@ jobs:
           body: |
             ## 融媒发布台 ${{ github.ref_name }}
 
-            首个公开测试版本，包含 Windows x64 安装包与免安装便携版。
+            Windows x64 安装包与免安装便携版。
+
+            ### 本次更新
+            - 修复 Windows 视频抓取封面失败（内置 Python 运行时注入 PYTHONPATH、路径/子进程适配）
+            - 修复 Windows 抖音内嵌登录后发布提示未登录（保留 Cookie Domain 前导点，并兼容旧登录态）
+            - 视频号/抖音统一使用内置 Chromium，不再依赖系统 Chrome
+            - 修复 Windows 文件选择阻塞、账号档案跨进程锁、遗留 worker 清理等问题
+            - 自检结果补充写入 `%APPDATA%\com.videopublisher.app\self-check.json`
 
             ### 下载
             - **推荐**：`VideoPublisher-windows-x64-setup.exe`（NSIS 中文安装向导，支持桌面/开始菜单快捷方式与安装后立即启动）

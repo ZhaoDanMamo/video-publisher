@@ -200,17 +200,116 @@ def ensure_upstream_on_path() -> None:
             (UPSTREAM_DIR / rel).mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-    # 视频号上游默认使用 channel="chrome"（依赖系统安装的 Chrome）；Windows 测试机
-    # 未必安装 Chrome。统一指向随应用打包的 Chromium，保持“只使用内置浏览器”。
+    # 视频号/抖音等上游默认使用 channel="chrome"/"chromium"；统一指向随应用
+    # 打包的 Chromium，保持“只使用内置浏览器”，同时供 browser_profiles 覆盖 launch 参数。
+    bundled = _bundled_chromium_executable()
+    if bundled:
+        os.environ["VIDEO_PUBLISHER_BUNDLED_CHROMIUM"] = bundled
     try:
         import conf  # type: ignore
 
-        if not getattr(conf, "LOCAL_CHROME_PATH", ""):
-            bundled = _bundled_chromium_executable()
-            if bundled:
-                conf.LOCAL_CHROME_PATH = bundled
+        if bundled and not getattr(conf, "LOCAL_CHROME_PATH", ""):
+            conf.LOCAL_CHROME_PATH = bundled
     except Exception:  # noqa: BLE001
         pass
+
+
+def _patch_douyin_cookie_auth() -> None:
+    """替换抖音上游 cookie_auth：
+    - 上游用 get_by_text(...).count() 判登录，已登录页残留隐藏登录弹层时会误判失效；
+    - 统一使用内置 Chromium，并输出失败时的 URL/原因到任务日志，便于排查。
+    """
+    import uploader.douyin_uploader.main as dy_main  # type: ignore
+
+    if getattr(dy_main, "_vp_cookie_auth_patched", False):
+        return
+
+    async def _has_visible_login_prompt(page: Any) -> bool:
+        try:
+            hit = await page.evaluate(
+                """(sels) => {
+                    for (const s of sels) {
+                        for (const el of document.querySelectorAll(s)) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                const cs = getComputedStyle(el);
+                                if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05) return true;
+                            }
+                        }
+                    }
+                    return false;
+                }""",
+                ["#douyin_login_comp_scan_title", "#douyin_login_comp_mobile_title"],
+            )
+            if hit:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        for text in ("扫码登录", "手机号登录", "二维码失效"):
+            loc = page.get_by_text(text, exact=True)
+            try:
+                n = await loc.count()
+            except Exception:  # noqa: BLE001
+                n = 0
+            for i in range(min(n, 8)):
+                try:
+                    if await loc.nth(i).is_visible():
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+        return False
+
+    async def robust_cookie_auth(account_file: str) -> bool:
+        if not os.path.exists(account_file):
+            return False
+        use_headless = os.environ.get("DOUYIN_COOKIE_AUTH_HEADLESS", "true").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        launch_kwargs: dict[str, Any] = {
+            "headless": use_headless,
+            "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+        }
+        local_chrome = getattr(dy_main, "LOCAL_CHROME_PATH", "") or os.environ.get(
+            "VIDEO_PUBLISHER_BUNDLED_CHROMIUM", ""
+        )
+        if local_chrome:
+            launch_kwargs["executable_path"] = local_chrome
+        else:
+            launch_kwargs["channel"] = "chromium"
+
+        last_url = ""
+        last_error = ""
+        for _attempt in range(3):
+            async with dy_main.async_playwright() as playwright:
+                browser = await playwright.chromium.launch(**launch_kwargs)
+                try:
+                    context = await browser.new_context(storage_state=account_file)
+                    context = await dy_main.set_init_script(context)
+                    page = await context.new_page()
+                    await page.goto(
+                        "https://creator.douyin.com/creator-micro/content/upload",
+                        wait_until="domcontentloaded",
+                        timeout=90000,
+                    )
+                    await page.wait_for_timeout(2500)
+                    last_url = page.url or ""
+                    if "creator.douyin.com/creator-micro" in last_url and not await _has_visible_login_prompt(page):
+                        return True
+                except Exception as exc:  # noqa: BLE001
+                    last_error = f"{type(exc).__name__}: {exc}"
+                finally:
+                    try:
+                        await browser.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            await asyncio.sleep(0.8)
+        print(f"[douyin-auth] cookie check failed url={last_url!r} error={last_error!r}", file=sys.stderr)
+        return False
+
+    dy_main.cookie_auth = robust_cookie_auth
+    dy_main._vp_cookie_auth_patched = True  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +432,7 @@ def _upstream_setup(platform: str):
     if platform == "douyin":
         from uploader.douyin_uploader.main import douyin_setup as setup
 
+        _patch_douyin_cookie_auth()
         return setup
     if platform == "kuaishou":
         from uploader.ks_uploader.main import ks_setup as setup
@@ -531,6 +631,7 @@ async def _real_publish(req: dict[str, Any]) -> None:
             DouYinVideo,
         )
 
+        _patch_douyin_cookie_auth()
         allow_empty_title_on(DouYinVideo)
         install_log_progress("douyin", tracker)
         # 清理上次残留的验证码，避免误用；运行期间由桌面端弹窗写入 DATA_DIR/verify_code.txt。

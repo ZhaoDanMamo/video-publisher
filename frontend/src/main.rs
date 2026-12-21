@@ -5317,7 +5317,7 @@ fn SettingsView() -> impl IntoView {
                 <section class="card">
                     <div class="card-kicker">"ABOUT"</div>
                     <div class="card-title">"关于"</div>
-                    <p class="setting-desc">"融媒发布台 v0.1.0 · Tauri 2 + Leptos 0.8（Rust）+ Python worker（patchright）+ social-auto-upload 主线。"</p>
+                    <p class="setting-desc">"融媒发布台 v0.1.1 · Tauri 2 + Leptos 0.8（Rust）+ Python worker（patchright）+ social-auto-upload 主线。"</p>
                     <p class="setting-desc">"数据与 Cookie 仅保存在本机；Cookie 使用 Keychain 主密钥 + AES-256-GCM 加密落盘。内部测试版本，未签名分发。"</p>
                 </section>
             </div>

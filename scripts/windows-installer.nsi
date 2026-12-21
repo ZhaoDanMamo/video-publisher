@@ -4,7 +4,7 @@ Unicode True
 !define APP_NAME "融媒发布台"
 !define APP_EXE "video-publisher.exe"
 !define APP_ID "VideoPublisher"
-!define APP_VERSION "0.1.0"
+!define APP_VERSION "0.1.1"
 
 Name "${APP_NAME}"
 OutFile "VideoPublisher-windows-x64-setup.exe"

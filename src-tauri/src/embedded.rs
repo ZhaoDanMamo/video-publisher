@@ -354,6 +354,27 @@ fn parse_same_site(raw: &str) -> Option<SameSite> {
     }
 }
 
+/// `cookie::Cookie::domain()` 会去掉 Domain 前导点（`.douyin.com` → `douyin.com`）。
+/// Windows WebView2 的 `webview.cookies()` 返回的就是这种 Cookie；若直接写入 storage_state，
+/// Playwright/Chromium 会把 `douyin.com` 当作 host-only Cookie，不会随 `creator.douyin.com`
+/// 等子域请求发送，导致“内嵌浏览器已登录，但 worker 发布提示 cookie 失效”。
+/// 这里对非 IP、多级域名统一恢复前导点（host-only Cookie 扩为同域子域 Cookie，不影响发送）。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn restore_leading_dot_domain(raw: &str) -> String {
+    let d = raw.trim();
+    if d.is_empty() || d.starts_with('.') || d.starts_with('[') || d.contains(':') {
+        return d.to_string();
+    }
+    let labels: Vec<&str> = d.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|p| p.is_empty()) {
+        return d.to_string();
+    }
+    if labels.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+        return d.to_string(); // IPv4
+    }
+    format!(".{d}")
+}
+
 #[cfg(not(target_os = "macos"))]
 fn stored_cookie_to_tauri(c: &StoredCookie) -> Option<Cookie<'static>> {
     if c.name.trim().is_empty() || c.domain.trim().is_empty() {
@@ -388,7 +409,7 @@ fn tauri_cookie_to_json(c: &Cookie<'static>) -> Option<Value> {
     if name.is_empty() {
         return None;
     }
-    let domain = c.domain().unwrap_or("").to_string();
+    let domain = restore_leading_dot_domain(c.domain().unwrap_or(""));
     let path = c.path().filter(|p| !p.is_empty()).unwrap_or("/").to_string();
     let expires = c
         .expires_datetime()
@@ -497,7 +518,8 @@ fn read_stored_cookies(webview: &Webview) -> Option<Vec<StoredCookie>> {
             .iter()
             .filter_map(|c| {
                 let name = c.name().to_string();
-                let domain = c.domain().unwrap_or("").to_string();
+                // cookie crate 的 domain() 会去掉前导点，Windows 需恢复才能保存为域 Cookie
+                let domain = restore_leading_dot_domain(c.domain().unwrap_or(""));
                 if name.trim().is_empty() || domain.trim().is_empty() {
                     return None;
                 }
@@ -1506,6 +1528,16 @@ mod tests {
             &wb_guest
         ));
         assert!(is_logged_in("weibo", "https://weibo.com/", &wb_guest));
+    }
+
+    #[test]
+    fn windows_cookie_domain_restores_leading_dot() {
+        assert_eq!(restore_leading_dot_domain("douyin.com"), ".douyin.com");
+        assert_eq!(restore_leading_dot_domain("creator.douyin.com"), ".creator.douyin.com");
+        assert_eq!(restore_leading_dot_domain(".douyin.com"), ".douyin.com");
+        assert_eq!(restore_leading_dot_domain("localhost"), "localhost");
+        assert_eq!(restore_leading_dot_domain("127.0.0.1"), "127.0.0.1");
+        assert_eq!(restore_leading_dot_domain("::1"), "::1");
     }
 
     #[test]
