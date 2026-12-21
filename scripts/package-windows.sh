@@ -47,6 +47,8 @@ CHROME_VERSION="145.0.7632.6"
 CHROME_WIN_URL="https://cdn.playwright.dev/builds/cft/${CHROME_VERSION}/win64/chrome-win64.zip"
 HEADLESS_WIN_URL="https://cdn.playwright.dev/builds/cft/${CHROME_VERSION}/win64/chrome-headless-shell-win64.zip"
 
+mkdir -p "$WIN_CACHE" "$WIN_TARGET"
+
 if [ "$DO_BUILD" -eq 1 ] || [ ! -f "$EXE" ]; then
   echo "==> Docker cargo-xwin 交叉编译 Windows x64 可执行文件"
   mkdir -p "$ROOT/.cache/win-cargo-home" "$WIN_TARGET"
