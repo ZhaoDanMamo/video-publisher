@@ -29,8 +29,10 @@ pub fn default_data_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    if let Some(root) = crate::worker::find_project_root() {
-        return root.join(".cache/dev-data");
+    if crate::worker::bundled_resources_dir().is_none() {
+        if let Some(root) = crate::worker::find_project_root() {
+            return root.join(".cache/dev-data");
+        }
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -205,6 +207,21 @@ async fn task_refresh_status(state: tauri::State<'_, Arc<Core>>, id: String) -> 
 }
 
 #[tauri::command]
+async fn task_auto_refresh_once(state: tauri::State<'_, Arc<Core>>) -> AppResult<Option<Task>> {
+    let core = Arc::clone(state.inner());
+    core.auto_refresh_status_once().await
+}
+
+#[tauri::command]
+fn task_log_tail(
+    state: tauri::State<'_, Arc<Core>>,
+    id: String,
+    max_lines: Option<usize>,
+) -> AppResult<String> {
+    state.task_log_tail(&id, max_lines)
+}
+
+#[tauri::command]
 async fn works_list(
     state: tauri::State<'_, Arc<Core>>,
     platform: String,
@@ -269,6 +286,79 @@ fn app_info(state: tauri::State<'_, Arc<Core>>) -> AppResult<Value> {
     #[cfg(debug_assertions)]
     eprintln!("[cmd] app_info invoked from frontend");
     Ok(state.app_info())
+}
+
+/// 打开数据目录下的指定子目录（仅白名单），返回目录路径。
+#[tauri::command]
+fn open_data_subdir(state: tauri::State<'_, Arc<Core>>, kind: String) -> AppResult<String> {
+    let sub = match kind.as_str() {
+        "logs" => "logs",
+        "failures" => "failures",
+        "workers" => "workers",
+        "backups" => "backups",
+        "derived_covers" => "derived_covers",
+        "data" => "",
+        _ => return Err(AppError::Msg(format!("不支持的数据目录：{kind}"))),
+    };
+    let dir = if sub.is_empty() {
+        state.data_dir.clone()
+    } else {
+        state.data_dir.join(sub)
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&dir).status();
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(&dir).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&dir).status();
+    result.map_err(|e| AppError::Msg(format!("打开目录失败：{e}")))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// 使用 SQLite VACUUM INTO 生成一致性数据库备份，并只保留最近 10 份。
+#[tauri::command]
+fn backup_database(state: tauri::State<'_, Arc<Core>>) -> AppResult<String> {
+    state.inner().backup_database()
+}
+
+#[tauri::command]
+fn list_backups(state: tauri::State<'_, Arc<Core>>) -> AppResult<Vec<BackupInfo>> {
+    state.inner().list_backups()
+}
+
+/// 从 backups 目录内的一致性备份恢复数据库（恢复前自动生成 pre_restore 备份）。
+#[tauri::command]
+fn restore_database(state: tauri::State<'_, Arc<Core>>, path: String) -> AppResult<String> {
+    state.inner().restore_database(&path)
+}
+
+/// 清理可重建缓存：视频派生封面缓存与失败现场文件（不动账号、Cookie、浏览器档案与数据库）。
+#[tauri::command]
+fn cleanup_rebuildable_cache(state: tauri::State<'_, Arc<Core>>) -> AppResult<usize> {
+    let mut removed = 0usize;
+    let covers = state.data_dir.join("derived_covers");
+    if let Ok(entries) = std::fs::read_dir(&covers) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if std::fs::remove_dir_all(&path).is_ok() {
+                    removed += 1;
+                }
+            } else if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    let failures = state.data_dir.join("failures");
+    if let Ok(entries) = std::fs::read_dir(&failures) {
+        for entry in entries.flatten() {
+            if entry.path().is_file() && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -385,6 +475,8 @@ pub fn run_app() {
             task_retry,
             task_submit_sms_code,
             task_refresh_status,
+            task_auto_refresh_once,
+            task_log_tail,
             works_list,
             work_delete,
             preset_overrides_get,
@@ -397,6 +489,11 @@ pub fn run_app() {
             draft_list,
             draft_save,
             draft_delete,
+            open_data_subdir,
+            backup_database,
+            list_backups,
+            restore_database,
+            cleanup_rebuildable_cache,
             pick_file,
             video_analyze,
             allow_asset_file,

@@ -60,11 +60,48 @@ def emit_progress(progress: int, message: str | None = None) -> None:
     emit(payload)
 
 
-def emit_result(ok: bool, message: str, data: dict[str, Any] | None = None) -> None:
+def emit_result(
+    ok: bool,
+    message: str,
+    data: dict[str, Any] | None = None,
+    code: str | None = None,
+) -> None:
     payload: dict[str, Any] = {"event": "result", "ok": bool(ok), "message": message}
     if data is not None:
         payload["data"] = data
+    if code:
+        payload["code"] = code
     emit(payload)
+
+
+async def _heartbeat_loop() -> None:
+    """独立于浏览器操作的轻量心跳，Rust 侧据此发现页面/浏览器卡死。"""
+    try:
+        while True:
+            await asyncio.sleep(5)
+            emit({"event": "heartbeat", "ts": time.time()})
+    except asyncio.CancelledError:
+        return
+
+
+def classify_error(exc: BaseException) -> str:
+    name = type(exc).__name__
+    text = str(exc).lower()
+    if name == "LoginRequiredError" or "登录态已失效" in text or "重新扫码" in text or "login" in text and "cookie" in text:
+        return "LOGIN_REQUIRED"
+    if "timeout" in name.lower() or "超时" in text:
+        return "TIMEOUT"
+    if "验证码" in text or "短信" in text:
+        return "SMS_REQUIRED"
+    if "风控" in text or "captcha" in text or "risk" in text:
+        return "RISK_CONTROL"
+    if isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError)) or "文件不存在" in text:
+        return "FILE_ERROR"
+    if "net::err" in text or "econn" in text or "network" in text or "网络" in text:
+        return "NETWORK"
+    if "未找到" in text or "找不到" in text or "选择器" in text or "页面结构" in text or "页面改版" in text:
+        return "PLATFORM_UI"
+    return "WORKER_ERROR"
 
 
 def now_iso() -> str:
@@ -618,10 +655,18 @@ async def _real_status(req: dict[str, Any]) -> None:
     ensure_upstream_on_path()
     _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
     emit_status("正在回查平台发布状态…")
-    from publish_status import check_publish_status
+    from publish_status import LoginRequiredError, check_publish_status
 
     try:
         info = await check_publish_status(platform, title, cookie_file=cookie_file, headless=headless)
+    except LoginRequiredError as exc:
+        emit_result(
+            False,
+            str(exc),
+            {"loginRequired": True, "platform": platform},
+            code="LOGIN_REQUIRED",
+        )
+        return
     except Exception as exc:  # noqa: BLE001
         emit_result(False, f"回查平台状态失败：{exc}")
         return
@@ -759,18 +804,44 @@ def main(argv: list[str] | None = None) -> int:
     try:
         req = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError as exc:
-        emit_result(False, f"请求 JSON 解析失败：{exc}")
+        emit_result(False, f"请求 JSON 解析失败：{exc}", code="BAD_REQUEST")
         return 0
     if not isinstance(req, dict):
-        emit_result(False, "请求必须是 JSON 对象")
+        emit_result(False, "请求必须是 JSON 对象", code="BAD_REQUEST")
         return 0
 
+    async def runner() -> None:
+        hb = asyncio.create_task(_heartbeat_loop())
+        try:
+            await dispatch(args.method, req, fake)
+        except Exception as exc:  # noqa: BLE001
+            tb = traceback.format_exc(limit=4)
+            sys.stderr.write(tb + "\n")
+            code = classify_error(exc)
+            artifacts: list[str] = []
+            try:
+                from browser_profiles import capture_failure_artifacts
+
+                artifacts = await capture_failure_artifacts(
+                    DATA_DIR / "failures", str(req.get("platform") or ""), args.method
+                )
+            except Exception:  # noqa: BLE001
+                artifacts = []
+            data: dict[str, Any] = {"errorCode": code}
+            if artifacts:
+                data["failureArtifacts"] = artifacts
+            emit_result(False, f"{type(exc).__name__}: {exc}", data, code=code)
+        finally:
+            hb.cancel()
+            try:
+                await hb
+            except BaseException:  # noqa: BLE001
+                pass
+
     try:
-        asyncio.run(dispatch(args.method, req, fake))
+        asyncio.run(runner())
     except Exception as exc:  # noqa: BLE001
-        tb = traceback.format_exc(limit=4)
-        sys.stderr.write(tb + "\n")
-        emit_result(False, f"{type(exc).__name__}: {exc}")
+        emit_result(False, f"{type(exc).__name__}: {exc}", {"errorCode": "WORKER_ERROR"}, code="WORKER_ERROR")
     return 0
 
 

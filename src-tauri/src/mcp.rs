@@ -107,6 +107,12 @@ pub struct VideoPublishArgs {
     /// wait=true 时的最长等待秒数，默认 600，范围 5–1800
     #[serde(default)]
     pub wait_timeout_seconds: Option<u64>,
+    /// 可选幂等请求 ID：相同 ID 重复提交会返回已创建的任务，不会重复发布
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// 允许 24 小时内相同平台/账号/视频/标题/简介重复发布（默认 false，防误重复）
+    #[serde(default)]
+    pub allow_duplicate: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -176,6 +182,8 @@ impl McpServer {
                 })
                 .collect(),
             auto_start: true,
+            request_id: args.request_id,
+            allow_duplicate: args.allow_duplicate.unwrap_or(false),
         };
         let result = self.core.publish_submit(request).map_err(|e| e.to_string())?;
         let wait = args.wait.unwrap_or(false);
@@ -218,9 +226,19 @@ impl McpServer {
         serde_json::to_string_pretty(&tasks).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "查询单个发布任务的详细状态、进度、消息与结果")]
+    #[tool(description = "查询发布任务的状态、进度、消息与结果（含 publishStatus：审核中/已发布/未通过/已提交/草稿已保存及状态历史）")]
     async fn task_get(&self, Parameters(args): Parameters<TaskIdArgs>) -> Result<String, String> {
         let task = self.core.task_get(&args.task_id).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&task).map_err(|e| e.to_string())
+    }
+
+    #[tool(description = "回查已完成发布任务在平台的当前状态（抖音/快手/视频号；真实模式会启动无头浏览器打开作品管理页按标题定位，并追加状态变更历史）。微博请到后台查看。")]
+    async fn task_refresh_status(&self, Parameters(args): Parameters<TaskIdArgs>) -> Result<String, String> {
+        let task = self
+            .core
+            .task_refresh_status(&args.task_id)
+            .await
+            .map_err(|e| e.to_string())?;
         serde_json::to_string_pretty(&task).map_err(|e| e.to_string())
     }
 
@@ -244,7 +262,7 @@ impl ServerHandler for McpServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("video-publisher", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "融媒发布台 MCP：四平台视频发布（抖音/快手/视频号/微博）。发布前先调用 platform_list 与 account_list；扫码登录在桌面端「账号管理」完成；video_publish 默认立即返回 taskIds，可用 task_get / task_list 查询进度，publish_history 查看历史。",
+                "融媒发布台 MCP：四平台视频发布（抖音/快手/视频号/微博）。发布前先调用 platform_list 与 account_list；扫码登录在桌面端「账号管理」完成；video_publish 默认立即返回 taskIds，可用 task_get / task_list 查询进度，task_refresh_status 回查平台审核状态与历史，publish_history 查看历史。",
             )
     }
 }

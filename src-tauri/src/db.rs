@@ -50,6 +50,15 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             payload_json TEXT NOT NULL,
             result_json TEXT,
             awaiting_input TEXT,
+            heartbeat_at TEXT,
+            publish_state TEXT,
+            status_checked_at TEXT,
+            status_checks INTEGER NOT NULL DEFAULT 0,
+            status_next_check_at TEXT,
+            status_fail_count INTEGER NOT NULL DEFAULT 0,
+            batch_id TEXT,
+            content_hash TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -69,20 +78,81 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
         );
         "#,
     )?;
-    // 轻量迁移：兼容此前创建的本地数据库（tasks 表没有 awaiting_input 列）。
-    let mut has_awaiting_input = false;
-    {
-        let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-        for col in rows {
-            if col? == "awaiting_input" {
-                has_awaiting_input = true;
-                break;
-            }
-        }
+    migrate_schema(conn)?;
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
     }
-    if !has_awaiting_input {
-        conn.execute("ALTER TABLE tasks ADD COLUMN awaiting_input TEXT", [])?;
+    Ok(out)
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> AppResult<()> {
+    let cols = table_columns(conn, table)?;
+    if !cols.iter().any(|c| c == column) {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"), [])?;
+    }
+    Ok(())
+}
+
+/// 版本化迁移（PRAGMA user_version）：旧库自动补齐列、索引并从 result_json 回填状态摘要。
+pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
+    ensure_column(conn, "tasks", "awaiting_input", "TEXT")?;
+    ensure_column(conn, "tasks", "heartbeat_at", "TEXT")?;
+    ensure_column(conn, "tasks", "publish_state", "TEXT")?;
+    ensure_column(conn, "tasks", "status_checked_at", "TEXT")?;
+    ensure_column(conn, "tasks", "status_checks", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "tasks", "status_next_check_at", "TEXT")?;
+    ensure_column(conn, "tasks", "status_fail_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "tasks", "batch_id", "TEXT")?;
+    ensure_column(conn, "tasks", "content_hash", "TEXT")?;
+    ensure_column(conn, "tasks", "retry_count", "INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_status_next_check ON tasks(status, status_next_check_at);
+         CREATE INDEX IF NOT EXISTS idx_tasks_batch ON tasks(batch_id);
+         CREATE INDEX IF NOT EXISTS idx_tasks_content_hash ON tasks(content_hash);",
+    )?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 3 {
+        backfill_publish_summary(conn)?;
+    }
+    conn.pragma_update(None, "user_version", 5)?;
+    Ok(())
+}
+
+fn backfill_publish_summary(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id, result_json FROM tasks WHERE result_json LIKE '%publishStatus%' AND publish_state IS NULL",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .filter_map(Result::ok)
+        .collect();
+    for (id, raw) in rows {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(status) = value.get("publishStatus") else {
+            continue;
+        };
+        let state = status.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if state.is_empty() {
+            continue;
+        }
+        let checked_at = status.get("checkedAt").and_then(|v| v.as_str());
+        let checks = status
+            .get("checks")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| status.get("history").and_then(|v| v.as_array()).map(|a| a.len() as u64).unwrap_or(1)) as i64;
+        conn.execute(
+            "UPDATE tasks SET publish_state = ?2, status_checked_at = ?3, status_checks = ?4 WHERE id = ?1",
+            params![id, state, checked_at, checks],
+        )?;
     }
     Ok(())
 }
@@ -200,7 +270,7 @@ pub fn delete_account(conn: &Connection, id: &str) -> AppResult<()> {
 // ---------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------
-const TASK_COLS: &str = "id, platform, account_id, account_name, title, status, progress, message, created_at, updated_at, payload_json, result_json, awaiting_input";
+const TASK_COLS: &str = "id, platform, account_id, account_name, title, status, progress, message, created_at, updated_at, payload_json, result_json, awaiting_input, heartbeat_at, publish_state, status_checked_at, status_checks, status_next_check_at, status_fail_count, batch_id, retry_count";
 
 fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let payload_json: String = row.get(10)?;
@@ -220,6 +290,14 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         payload: serde_json::from_str(&payload_json).ok(),
         result: result_json.and_then(|s| serde_json::from_str(&s).ok()),
         awaiting_input,
+        heartbeat_at: row.get(13)?,
+        publish_state: row.get(14)?,
+        status_checked_at: row.get(15)?,
+        status_checks: row.get::<_, Option<i64>>(16)?.unwrap_or(0),
+        status_next_check_at: row.get(17)?,
+        status_fail_count: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
+        batch_id: row.get(19)?,
+        retry_count: row.get::<_, Option<i64>>(20)?.unwrap_or(0),
     })
 }
 
@@ -231,11 +309,25 @@ pub fn create_task(
     title: &str,
     payload_json: &str,
 ) -> AppResult<Task> {
+    create_task_with_batch(conn, platform, account_id, account_name, title, payload_json, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_task_with_batch(
+    conn: &Connection,
+    platform: &str,
+    account_id: &str,
+    account_name: &str,
+    title: &str,
+    payload_json: &str,
+    batch_id: Option<&str>,
+    content_hash: Option<&str>,
+) -> AppResult<Task> {
     let id = format!("task_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let now = now_iso();
     conn.execute(
-        "INSERT INTO tasks (id, platform, account_id, account_name, title, status, progress, message, payload_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, '排队中', ?6, ?7, ?7)",
-        params![id, platform, account_id, account_name, title, payload_json, now],
+        "INSERT INTO tasks (id, platform, account_id, account_name, title, status, progress, message, payload_json, batch_id, content_hash, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, '排队中', ?6, ?7, ?8, ?9, ?9)",
+        params![id, platform, account_id, account_name, title, payload_json, batch_id, content_hash, now],
     )?;
     Ok(Task {
         id,
@@ -249,9 +341,39 @@ pub fn create_task(
         payload: serde_json::from_str(payload_json).ok(),
         result: None,
         awaiting_input: None,
+        heartbeat_at: None,
+        publish_state: None,
+        status_checked_at: None,
+        status_checks: 0,
+        status_next_check_at: None,
+        status_fail_count: 0,
+        batch_id: batch_id.map(|s| s.to_string()),
+        retry_count: 0,
         created_at: now.clone(),
         updated_at: now,
     })
+}
+
+pub fn find_recent_duplicate_task(
+    conn: &Connection,
+    content_hash: &str,
+    since_iso: &str,
+) -> AppResult<Option<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLS} FROM tasks WHERE content_hash = ?1 AND status IN ('queued', 'running', 'success') AND created_at >= ?2 ORDER BY created_at DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, params![content_hash, since_iso], row_to_task).optional()?)
+}
+
+pub fn list_tasks_by_batch(conn: &Connection, batch_id: &str) -> AppResult<Vec<Task>> {
+    let sql = format!("SELECT {TASK_COLS} FROM tasks WHERE batch_id = ?1 ORDER BY created_at ASC, rowid ASC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![batch_id], row_to_task)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
 }
 
 pub fn get_task(conn: &Connection, id: &str) -> AppResult<Option<Task>> {
@@ -320,12 +442,83 @@ pub fn set_task_awaiting_input(conn: &Connection, id: &str, waiting: Option<&str
     Ok(())
 }
 
+pub fn mark_task_running_if_queued(conn: &Connection, id: &str) -> AppResult<bool> {
+    let now = now_iso();
+    let updated = conn.execute(
+        "UPDATE tasks SET status = 'running', progress = 5, message = '正在启动自动化 worker…', awaiting_input = NULL, heartbeat_at = ?2, updated_at = ?2 WHERE id = ?1 AND status = 'queued'",
+        params![id, now],
+    )?;
+    Ok(updated > 0)
+}
+
+pub fn touch_task_heartbeat(conn: &Connection, id: &str) -> AppResult<()> {
+    let now = now_iso();
+    conn.execute(
+        "UPDATE tasks SET heartbeat_at = ?2, updated_at = ?2 WHERE id = ?1 AND status = 'running'",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+pub fn update_task_publish_summary(
+    conn: &Connection,
+    id: &str,
+    state: Option<&str>,
+    checked_at: Option<&str>,
+    checks: i64,
+    next_check_at: Option<&str>,
+    fail_count: i64,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE tasks SET publish_state = COALESCE(?2, publish_state), status_checked_at = COALESCE(?3, status_checked_at), status_checks = ?4, status_next_check_at = ?5, status_fail_count = ?6, updated_at = ?7 WHERE id = ?1",
+        params![id, state, checked_at, checks, next_check_at, fail_count, now_iso()],
+    )?;
+    Ok(())
+}
+
+pub fn find_due_status_task(conn: &Connection, now_iso: &str) -> AppResult<Option<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLS} FROM tasks WHERE status = 'success' AND platform IN ('douyin', 'kuaishou', 'tencent') AND TRIM(title) <> '' AND publish_state IN ('reviewing', 'submitted', 'unknown') AND status_checks <= 14 AND (status_next_check_at IS NULL OR status_next_check_at = '' OR status_next_check_at <= ?1) AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = tasks.account_id AND a.status = 'invalid') AND NOT EXISTS (SELECT 1 FROM tasks r WHERE r.status IN ('queued', 'running')) ORDER BY CASE WHEN status_next_check_at IS NULL OR status_next_check_at = '' THEN 0 ELSE 1 END, status_next_check_at ASC, updated_at ASC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, params![now_iso], row_to_task).optional()?)
+}
+
+pub fn prune_finished_tasks(conn: &Connection, keep: i64) -> AppResult<usize> {
+    let keep = keep.clamp(1, 5000);
+    let n = conn.execute(
+        "DELETE FROM tasks WHERE status IN ('success', 'failed', 'cancelled') AND id NOT IN (SELECT id FROM tasks WHERE status IN ('success', 'failed', 'cancelled') ORDER BY updated_at DESC, rowid DESC LIMIT ?1)",
+        params![keep],
+    )?;
+    Ok(n)
+}
+
+pub fn recover_stale_tasks(conn: &Connection, older_than_iso: &str) -> AppResult<usize> {
+    let n = conn.execute(
+        "UPDATE tasks SET status = 'failed', message = '任务长时间无进展（可能因应用异常退出中断），可点击重试', awaiting_input = NULL, updated_at = ?1 WHERE status IN ('running', 'queued') AND updated_at < ?2",
+        params![now_iso(), older_than_iso],
+    )?;
+    Ok(n)
+}
+
 pub fn reset_task_for_retry(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute(
-        "UPDATE tasks SET status = 'queued', progress = 0, message = '重试排队中', result_json = NULL, awaiting_input = NULL, updated_at = ?2 WHERE id = ?1",
+        "UPDATE tasks SET status = 'queued', progress = 0, message = '重试排队中', result_json = NULL, awaiting_input = NULL, retry_count = 0, updated_at = ?2 WHERE id = ?1",
         params![id, now_iso()],
     )?;
     Ok(())
+}
+
+pub fn schedule_auto_retry(
+    conn: &Connection,
+    id: &str,
+    message: &str,
+    max_retries: i64,
+) -> AppResult<bool> {
+    let updated = conn.execute(
+        "UPDATE tasks SET status = 'queued', progress = 0, message = ?2, result_json = NULL, awaiting_input = NULL, retry_count = retry_count + 1, updated_at = ?3 WHERE id = ?1 AND status = 'failed' AND retry_count < ?4",
+        params![id, message, now_iso(), max_retries],
+    )?;
+    Ok(updated > 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +689,106 @@ mod tests {
         assert!(s.fake_mode);
         assert!(!s.headless);
         assert_eq!(s.max_history, 50);
+    }
+
+    #[test]
+    fn stale_tasks_are_recovered_without_touching_recent_or_finished() {
+        let conn = mem();
+        let old_running = create_task(&conn, "douyin", "acc_1", "dy", "旧运行任务", "{}").unwrap();
+        let old_queued = create_task(&conn, "kuaishou", "acc_2", "ks", "旧排队任务", "{}").unwrap();
+        let recent_running = create_task(&conn, "tencent", "acc_3", "tc", "进行中", "{}").unwrap();
+        let old_success = create_task(&conn, "weibo", "acc_4", "wb", "旧成功任务", "{}").unwrap();
+        update_task(&conn, &old_running.id, Some("running"), Some(50), Some("发布中"), None).unwrap();
+        update_task(&conn, &old_queued.id, Some("queued"), Some(0), Some("排队中"), None).unwrap();
+        update_task(&conn, &recent_running.id, Some("running"), Some(20), None, None).unwrap();
+        update_task(&conn, &old_success.id, Some("success"), Some(100), Some("完成"), None).unwrap();
+        set_task_awaiting_input(&conn, &old_running.id, Some("sms_code")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET updated_at = '2026-01-01T00:00:00+08:00' WHERE id IN (?1, ?2, ?4)",
+            params![old_running.id, old_queued.id, recent_running.id, old_success.id],
+        )
+        .unwrap();
+        let cutoff = "2026-06-01T00:00:00+08:00";
+        let n = recover_stale_tasks(&conn, cutoff).unwrap();
+        assert_eq!(n, 2);
+        let r1 = get_task(&conn, &old_running.id).unwrap().unwrap();
+        assert_eq!(r1.status, "failed");
+        assert!(r1.awaiting_input.is_none());
+        assert!(r1.message.contains("可点击重试"));
+        let r2 = get_task(&conn, &old_queued.id).unwrap().unwrap();
+        assert_eq!(r2.status, "failed");
+        let r3 = get_task(&conn, &recent_running.id).unwrap().unwrap();
+        assert_eq!(r3.status, "running");
+        let r4 = get_task(&conn, &old_success.id).unwrap().unwrap();
+        assert_eq!(r4.status, "success");
+    }
+
+    #[test]
+    fn due_status_task_scheduler_and_prune_and_columns() {
+        let conn = mem();
+        upsert_account(&conn, "acc_1", "douyin", "dy", "dy", "douyin_dy.json", b"blob").unwrap();
+        let due = create_task(&conn, "douyin", "acc_1", "dy", "待回查", "{}").unwrap();
+        update_task(&conn, &due.id, Some("success"), Some(100), Some("完成"), Some(r#"{"publishStatus":{"state":"reviewing"}}"#)).unwrap();
+        update_task_publish_summary(&conn, &due.id, Some("reviewing"), Some("2026-12-20T00:00:00+08:00"), 2, Some("2026-12-20T00:00:00+08:00"), 0).unwrap();
+        let now = "2026-12-20T00:05:00+08:00";
+        let picked = find_due_status_task(&conn, now).unwrap().unwrap();
+        assert_eq!(picked.id, due.id);
+        // 未到期不返回
+        update_task_publish_summary(&conn, &due.id, None, None, 2, Some("2026-12-20T01:00:00+08:00"), 0).unwrap();
+        assert!(find_due_status_task(&conn, now).unwrap().is_none());
+        // 账号失效 / 有运行中任务时不返回
+        update_task_publish_summary(&conn, &due.id, None, None, 2, Some("2026-12-20T00:00:00+08:00"), 0).unwrap();
+        set_account_status(&conn, "acc_1", "invalid", None).unwrap();
+        assert!(find_due_status_task(&conn, now).unwrap().is_none());
+        set_account_status(&conn, "acc_1", "valid", None).unwrap();
+        let running = create_task(&conn, "kuaishou", "acc_2", "ks", "运行中", "{}").unwrap();
+        update_task(&conn, &running.id, Some("running"), Some(10), Some("运行"), None).unwrap();
+        assert!(find_due_status_task(&conn, now).unwrap().is_none());
+        update_task(&conn, &running.id, Some("success"), Some(100), Some("完成"), None).unwrap();
+
+        // 历史清理：只保留最近 keep 条已结束任务
+        for i in 0..5 {
+            let t = create_task(&conn, "douyin", "acc_1", "dy", &format!("旧任务{i}"), "{}").unwrap();
+            update_task(&conn, &t.id, Some("success"), Some(100), Some("完成"), None).unwrap();
+            let ts = format!("2026-12-19T0{i}:00:00+08:00");
+            conn.execute("UPDATE tasks SET updated_at = ?2 WHERE id = ?1", params![t.id, ts]).unwrap();
+        }
+        let removed = prune_finished_tasks(&conn, 3).unwrap();
+        assert!(removed > 0);
+        assert_eq!(list_history(&conn, 100).unwrap().len(), 3);
+
+        // 迁移后的新列存在
+        let cols = table_columns(&conn, "tasks").unwrap();
+        for col in ["heartbeat_at", "publish_state", "status_checked_at", "status_checks", "status_next_check_at", "status_fail_count", "batch_id", "content_hash", "retry_count"] {
+            assert!(cols.iter().any(|c| c == col), "missing {col}: {cols:?}");
+        }
+    }
+
+    #[test]
+    fn auto_retry_schedule_respects_status_and_max() {
+        let conn = mem();
+        let task = create_task(&conn, "douyin", "acc_1", "dy", "自动重试", "{}").unwrap();
+        update_task(&conn, &task.id, Some("failed"), Some(30), Some("临时网络错误"), Some(r#"{"errorCode":"NETWORK"}"#)).unwrap();
+        assert!(schedule_auto_retry(&conn, &task.id, "5 秒后自动重试（第 1/2 次）", 2).unwrap());
+        let t = get_task(&conn, &task.id).unwrap().unwrap();
+        assert_eq!(t.status, "queued");
+        assert_eq!(t.retry_count, 1);
+        assert!(t.result.is_none());
+        // 已 queued 时重复调度不会再次累加
+        assert!(!schedule_auto_retry(&conn, &task.id, "不应生效", 2).unwrap());
+        // 第二次失败后允许再重试一次
+        update_task(&conn, &task.id, Some("failed"), Some(40), Some("再次失败"), None).unwrap();
+        assert!(schedule_auto_retry(&conn, &task.id, "15 秒后自动重试（第 2/2 次）", 2).unwrap());
+        let t = get_task(&conn, &task.id).unwrap().unwrap();
+        assert_eq!(t.retry_count, 2);
+        // 达到上限后不再调度
+        update_task(&conn, &task.id, Some("failed"), Some(50), Some("仍失败"), None).unwrap();
+        assert!(!schedule_auto_retry(&conn, &task.id, "超过上限", 2).unwrap());
+        // 手动重试会重置 retry_count
+        reset_task_for_retry(&conn, &task.id).unwrap();
+        let t = get_task(&conn, &task.id).unwrap().unwrap();
+        assert_eq!(t.retry_count, 0);
+        assert_eq!(t.status, "queued");
     }
 
     #[test]

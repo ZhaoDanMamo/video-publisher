@@ -116,6 +116,7 @@ def main() -> int:
                 "task_cancel",
                 "task_get",
                 "task_list",
+                "task_refresh_status",
                 "video_publish",
             ]
         )
@@ -215,6 +216,22 @@ def main() -> int:
         history = json.loads(tool_text(read_response(proc, 7)))
         print("publish_history ->", history)
         assert history == []
+
+        # 回查不存在的任务应返回可读错误（MCP 新增 task_refresh_status 工具）
+        send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "task_refresh_status", "arguments": {"task_id": "task_missing"}},
+            },
+        )
+        refresh_resp = read_response(proc, 8)
+        refresh_text = tool_text(refresh_resp)
+        print("task_refresh_status(missing) -> isError=", (refresh_resp.get("result") or {}).get("isError"), refresh_text)
+        assert (refresh_resp.get("result") or {}).get("isError") is True
+        assert "任务不存在" in refresh_text
         print("MCP_SMOKE_OK")
         return 0
     finally:

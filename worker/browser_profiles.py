@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ _PROFILE_DIR: Path | None = None
 _SEED_FILE: Path | None = None
 _WRAPPED = False
 _PRE_CLOSE_HOOKS: list[Any] = []
+_ACTIVE_CONTEXT: Any = None
 
 
 def _log(message: str) -> None:
@@ -192,6 +194,8 @@ class _PersistentBrowserProxy:
             except Exception:  # noqa: BLE001
                 pass
 
+        global _ACTIVE_CONTEXT
+        _ACTIVE_CONTEXT = context
         self._context = _PersistentContextProxy(context)
         self.contexts = [self._context]
         return self._context
@@ -200,6 +204,10 @@ class _PersistentBrowserProxy:
         if self._closed:
             return
         self._closed = True
+        global _ACTIVE_CONTEXT
+        raw_ctx = getattr(self._context, "_inner", None)
+        if _ACTIVE_CONTEXT is raw_ctx:
+            _ACTIVE_CONTEXT = None
         ctx = self._context
         self._context = None
         self.contexts = []
@@ -285,4 +293,76 @@ def profile_dir_for(data_dir: Path | str, platform: str, account_name: str, acco
     return Path(data_dir).resolve() / "browser_profiles" / f"{platform}_{key}"
 
 
-__all__ = ["apply_persistent_profile", "profile_dir_for"]
+
+
+def set_active_context(context: Any) -> None:
+    """测试/诊断：登记当前活跃浏览器上下文，供失败现场采集使用。"""
+    global _ACTIVE_CONTEXT
+    _ACTIVE_CONTEXT = context
+
+
+def clear_active_context() -> None:
+    global _ACTIVE_CONTEXT
+    _ACTIVE_CONTEXT = None
+
+
+async def capture_failure_artifacts(out_dir: Path | str, platform: str, method: str = "publish") -> list[str]:
+    """发布/回查异常时保存页面截图与可见文本摘要（最多 2 个页面），失败时静默返回已保存文件。"""
+    out = Path(out_dir)
+    artifacts: list[str] = []
+    context = _ACTIVE_CONTEXT
+    if context is None:
+        return artifacts
+    try:
+        pages = [p for p in (getattr(context, "pages", []) or []) if not p.is_closed()]
+    except Exception:  # noqa: BLE001
+        return artifacts
+    if not pages:
+        return artifacts
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return artifacts
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    for idx, page in enumerate(pages[:2]):
+        try:
+            png_path = out / f"fail_{platform or 'unknown'}_{method}_{stamp}_{idx}.png"
+            await page.screenshot(path=str(png_path), full_page=False, timeout=5000)
+            artifacts.append(str(png_path))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            url = getattr(page, "url", "") or ""
+            text = ""
+            try:
+                text = await page.inner_text("body", timeout=3000)
+            except Exception:  # noqa: BLE001
+                text = ""
+            txt_path = out / f"fail_{platform or 'unknown'}_{method}_{stamp}_{idx}.txt"
+            txt_path.write_text(
+                f"url: {url}\n---\n{(text or '')[:8000]}",
+                encoding="utf-8",
+            )
+            try:
+                txt_path.chmod(0o600)
+            except OSError:
+                pass
+            artifacts.append(str(txt_path))
+        except Exception:  # noqa: BLE001
+            pass
+    for path in artifacts:
+        try:
+            Path(path).chmod(0o600)
+        except OSError:
+            pass
+    return artifacts
+
+__all__ = [
+    "apply_persistent_profile",
+    "profile_dir_for",
+    "register_pre_close_hook",
+    "clear_pre_close_hooks",
+    "set_active_context",
+    "clear_active_context",
+    "capture_failure_artifacts",
+]

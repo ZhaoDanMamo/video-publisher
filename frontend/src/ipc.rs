@@ -184,6 +184,22 @@ pub struct Task {
     pub payload: Option<Value>,
     pub result: Option<Value>,
     pub awaiting_input: Option<String>,
+    #[serde(default)]
+    pub heartbeat_at: Option<String>,
+    #[serde(default)]
+    pub publish_state: Option<String>,
+    #[serde(default)]
+    pub status_checked_at: Option<String>,
+    #[serde(default)]
+    pub status_checks: i64,
+    #[serde(default)]
+    pub status_next_check_at: Option<String>,
+    #[serde(default)]
+    pub status_fail_count: i64,
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    #[serde(default)]
+    pub retry_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -278,6 +294,26 @@ impl Default for EmbeddedStatus {
             message: String::new(),
         }
     }
+}
+
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: String,
+    pub name: String,
+    pub payload: Value,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -375,6 +411,50 @@ pub async fn allow_asset_file(path: &str) -> Result<(), String> {
 
 pub async fn refresh_task_status(id: &str) -> Result<Task, String> {
     invoke("task_refresh_status", json!({ "id": id })).await
+}
+
+pub async fn auto_refresh_status_once() -> Result<Option<Task>, String> {
+    invoke("task_auto_refresh_once", json!({})).await
+}
+
+pub async fn fetch_task_log_tail(id: &str, max_lines: Option<usize>) -> Result<String, String> {
+    invoke(
+        "task_log_tail",
+        json!({ "id": id, "maxLines": max_lines }),
+    )
+    .await
+}
+
+pub async fn fetch_drafts() -> Result<Vec<Draft>, String> {
+    invoke("draft_list", json!({})).await
+}
+
+pub async fn save_draft(id: Option<&str>, name: &str, payload: Value) -> Result<Draft, String> {
+    invoke("draft_save", json!({ "input": { "id": id, "name": name, "payload": payload } })).await
+}
+
+pub async fn delete_draft(id: &str) -> Result<(), String> {
+    invoke("draft_delete", json!({ "id": id })).await
+}
+
+pub async fn open_data_subdir(kind: &str) -> Result<String, String> {
+    invoke("open_data_subdir", json!({ "kind": kind })).await
+}
+
+pub async fn backup_database() -> Result<String, String> {
+    invoke("backup_database", json!({})).await
+}
+
+pub async fn fetch_backups() -> Result<Vec<BackupInfo>, String> {
+    invoke("list_backups", json!({})).await
+}
+
+pub async fn restore_database(path: &str) -> Result<String, String> {
+    invoke("restore_database", json!({ "path": path })).await
+}
+
+pub async fn cleanup_rebuildable_cache() -> Result<usize, String> {
+    invoke("cleanup_rebuildable_cache", json!({})).await
 }
 
 pub async fn fetch_works(platform: &str, account_id: &str) -> Result<Vec<PlatformWork>, String> {

@@ -1,0 +1,7 @@
+# Python 正确性/致命错误门禁（样式规则不阻塞 CI；worker/upstream 为只读第三方仓库）
+target-version = "py312"
+line-length = 120
+exclude = ["worker/upstream", ".venv", ".toolchain", ".cache", "release"]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

@@ -530,6 +530,26 @@ pub struct Task {
     pub result: Option<Value>,
     /// 正在等待用户补充的输入类型（目前为 "sms_code" 表示等待短信验证码）；无则 None。
     pub awaiting_input: Option<String>,
+    /// worker 最近一次心跳时间（发布运行中用于卡死检测）。
+    #[serde(default)]
+    pub heartbeat_at: Option<String>,
+    /// 平台发布状态摘要（published/reviewing/submitted/failed/draft/unknown），用于快速筛选与自动回查。
+    #[serde(default)]
+    pub publish_state: Option<String>,
+    #[serde(default)]
+    pub status_checked_at: Option<String>,
+    #[serde(default)]
+    pub status_checks: i64,
+    #[serde(default)]
+    pub status_next_check_at: Option<String>,
+    #[serde(default)]
+    pub status_fail_count: i64,
+    /// 同一次批量提交的幂等批次 ID。
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    /// 自动重试已执行次数（手动重试会归零）。
+    #[serde(default)]
+    pub retry_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -647,6 +667,12 @@ pub struct PublishRequest {
     pub items: Vec<PublishItem>,
     #[serde(default = "default_true")]
     pub auto_start: bool,
+    /// 客户端幂等键：同一次提交重复到达时复用已有任务，避免重复发布。
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// 允许 24 小时内相同平台/账号/视频/标题/简介重复发布（默认拒绝，防误重复发布）。
+    #[serde(default)]
+    pub allow_duplicate: bool,
 }
 
 impl Default for PublishRequest {
@@ -655,6 +681,8 @@ impl Default for PublishRequest {
             video_path: String::new(),
             items: Vec::new(),
             auto_start: true,
+            request_id: None,
+            allow_duplicate: false,
         }
     }
 }
@@ -722,6 +750,15 @@ pub struct Draft {
     pub payload: Value,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

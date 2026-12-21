@@ -180,17 +180,55 @@ fn task_status_class(status: &str) -> &'static str {
     }
 }
 
+/// 真实模式任务（演练任务 result.fake == true）。
+fn task_is_real(task: &Task) -> bool {
+    task.result
+        .as_ref()
+        .and_then(|r| r.get("fake"))
+        .and_then(|v| v.as_bool())
+        == Some(false)
+}
+
+fn task_publish_status(task: &Task) -> Option<&Value> {
+    task.result.as_ref()?.get("publishStatus")
+}
+
+fn task_effective_state(task: &Task) -> String {
+    if let Some(state) = task.publish_state.as_deref().filter(|s| !s.is_empty()) {
+        return state.to_string();
+    }
+    task_publish_status(task)
+        .and_then(|s| s.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn error_code_hint(code: &str) -> &'static str {
+    match code {
+        "LOGIN_REQUIRED" => "账号登录态已失效，请到账号矩阵重新扫码登录后再发布或回查",
+        "SMS_REQUIRED" => "需要短信验证码，请在弹窗中输入后继续",
+        "RISK_CONTROL" => "可能触发平台风控/验证码，建议关闭无头模式后再试或稍后重试",
+        "TIMEOUT" | "HEARTBEAT_TIMEOUT" => "执行超时或页面无响应，已终止进程组；可查看日志后重试",
+        "FILE_ERROR" => "视频或封面文件不可读取，请重新选择文件",
+        "NETWORK" => "网络异常或平台无法访问，请检查网络后重试",
+        "PLATFORM_UI" => "未找到平台页面元素，平台可能改版，请查看失败现场与日志",
+        "PLATFORM_REJECTED" => "平台审核未通过，请到平台后台查看具体原因",
+        _ => "",
+    }
+}
+
+fn short_minute(iso: &str) -> String {
+    let s = iso.replace('T', " ");
+    let trimmed = s.split('+').next().unwrap_or(&s);
+    trimmed.chars().take(16).collect()
+}
+
 /// 任务中心显示用状态：成功任务进一步回显平台审核/发布状态。
 fn task_publish_badge(task: &Task) -> (&'static str, &'static str) {
     if task.status == "success" {
-        let state = task
-            .result
-            .as_ref()
-            .and_then(|r| r.get("publishStatus"))
-            .and_then(|s| s.get("state"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        match state {
+        let state = task_effective_state(task);
+        match state.as_str() {
             "published" => return ("已发布", "badge badge-valid"),
             "reviewing" => return ("审核中", "badge badge-warn"),
             "submitted" => return ("已提交", "badge badge-running"),
@@ -313,6 +351,47 @@ impl DeclSignals {
             }
         }
     }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "content": self.content.get(),
+            "videoType": self.video_type.get(),
+            "isOriginal": self.is_original.get(),
+            "originalCategory": self.original_category.get(),
+            "repostSource": self.repost_source.get(),
+            "shootDate": self.shoot_date.get(),
+            "shootRegion": self.shoot_region.get(),
+            "extraStatement": self.extra_statement.get(),
+        })
+    }
+
+    fn load_json(&self, value: Option<&Value>) {
+        let Some(v) = value else { return };
+        if let Some(s) = v.get("content").and_then(Value::as_str) {
+            self.content.set(s.to_string());
+        }
+        if let Some(s) = v.get("videoType").and_then(Value::as_str) {
+            self.video_type.set(s.to_string());
+        }
+        if let Some(b) = v.get("isOriginal").and_then(Value::as_bool) {
+            self.is_original.set(b);
+        }
+        if let Some(s) = v.get("originalCategory").and_then(Value::as_str) {
+            self.original_category.set(s.to_string());
+        }
+        if let Some(s) = v.get("repostSource").and_then(Value::as_str) {
+            self.repost_source.set(s.to_string());
+        }
+        if let Some(s) = v.get("shootDate").and_then(Value::as_str) {
+            self.shoot_date.set(s.to_string());
+        }
+        if let Some(s) = v.get("shootRegion").and_then(Value::as_str) {
+            self.shoot_region.set(s.to_string());
+        }
+        if let Some(s) = v.get("extraStatement").and_then(Value::as_str) {
+            self.extra_statement.set(s.to_string());
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -341,6 +420,37 @@ impl AllDecls {
             "weibo" => Some(self.weibo),
             _ => None,
         }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "douyin": self.douyin.to_json(),
+            "kuaishou": self.kuaishou.to_json(),
+            "tencent": self.tencent.to_json(),
+            "weibo": self.weibo.to_json(),
+        })
+    }
+
+    fn load_json(&self, value: Option<&Value>) {
+        let Some(v) = value else { return };
+        self.douyin.load_json(v.get("douyin"));
+        self.kuaishou.load_json(v.get("kuaishou"));
+        self.tencent.load_json(v.get("tencent"));
+        self.weibo.load_json(v.get("weibo"));
+    }
+
+    fn is_pristine(&self) -> bool {
+        self.douyin.content.get() == "无需添加自主声明"
+            && self.kuaishou.content.get() == "内容无需添加声明"
+            && self.tencent.content.get() == "无需标注"
+            && !self.tencent.is_original.get()
+            && self.tencent.original_category.get().trim().is_empty()
+            && self.tencent.repost_source.get().trim().is_empty()
+            && self.tencent.shoot_date.get().trim().is_empty()
+            && self.tencent.shoot_region.get().trim().is_empty()
+            && self.weibo.content.get() == "内容无需标注"
+            && self.weibo.video_type.get() == "原创"
+            && self.weibo.extra_statement.get().trim().is_empty()
     }
 
     fn apply_preset(
@@ -429,6 +539,20 @@ impl PlatformExtra {
             desc: RwSignal::new(String::new()),
         }
     }
+
+    fn to_json(&self) -> Value {
+        json!({ "title": self.title.get(), "desc": self.desc.get() })
+    }
+
+    fn load_json(&self, value: Option<&Value>) {
+        let Some(v) = value else { return };
+        if let Some(s) = v.get("title").and_then(Value::as_str) {
+            self.title.set(s.to_string());
+        }
+        if let Some(s) = v.get("desc").and_then(Value::as_str) {
+            self.desc.set(s.to_string());
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -457,6 +581,29 @@ impl AllExtras {
             "weibo" => Some(self.weibo),
             _ => None,
         }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "douyin": self.douyin.to_json(),
+            "kuaishou": self.kuaishou.to_json(),
+            "tencent": self.tencent.to_json(),
+            "weibo": self.weibo.to_json(),
+        })
+    }
+
+    fn load_json(&self, value: Option<&Value>) {
+        let Some(v) = value else { return };
+        self.douyin.load_json(v.get("douyin"));
+        self.kuaishou.load_json(v.get("kuaishou"));
+        self.tencent.load_json(v.get("tencent"));
+        self.weibo.load_json(v.get("weibo"));
+    }
+
+    fn is_pristine(&self) -> bool {
+        [self.douyin, self.kuaishou, self.tencent, self.weibo]
+            .iter()
+            .all(|e| e.title.get().trim().is_empty() && e.desc.get().trim().is_empty())
     }
 }
 
@@ -659,11 +806,50 @@ fn App() -> impl IntoView {
         }
     });
 
-    // 任务与账号轮询（本地 SQLite，开销很小）
+    // 任务与账号轮询：有进行中/等待验证码任务时 600ms，空闲时 2.5s；并监听平台状态变化发出通知
     spawn_local(async move {
+        let mut interval_ms: u32 = 600;
+        let mut prev_states: HashMap<String, String> = HashMap::new();
+        let mut first = true;
         loop {
-            gloo_timers::future::TimeoutFuture::new(600).await;
+            gloo_timers::future::TimeoutFuture::new(interval_ms).await;
+            let mut active = false;
             if let Ok(list) = fetch_tasks(100).await {
+                if !first {
+                    for t in &list {
+                        let state = task_effective_state(t);
+                        if state.is_empty() {
+                            continue;
+                        }
+                        if let Some(prev) = prev_states.get(&t.id) {
+                            if prev != &state {
+                                let label = platform_label(&t.platform);
+                                match state.as_str() {
+                                    "published" => show_toast(
+                                        &ctx,
+                                        "success",
+                                        &format!("{label}：平台审核通过，已发布"),
+                                    ),
+                                    "failed" => show_toast(
+                                        &ctx,
+                                        "error",
+                                        &format!("{label}：平台未通过审核，请到任务详情查看"),
+                                    ),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                prev_states = list
+                    .iter()
+                    .map(|t| (t.id.clone(), task_effective_state(t)))
+                    .collect();
+                first = false;
+                active = list.iter().any(|t| {
+                    matches!(t.status.as_str(), "queued" | "running")
+                        || t.awaiting_input.is_some()
+                });
                 if ctx.tasks.get_untracked() != list {
                     ctx.tasks.set(list);
                 }
@@ -676,6 +862,22 @@ fn App() -> impl IntoView {
             if let Ok(list) = fetch_accounts().await {
                 if ctx.accounts.get_untracked() != list {
                     ctx.accounts.set(list);
+                }
+            }
+            interval_ms = if active { 600 } else { 2000 };
+        }
+    });
+
+    // 后台自动回查由 Rust 侧持久化调度（next_check_at / checks / 失败退避 / 跨重启延续）
+    spawn_local(async move {
+        loop {
+            gloo_timers::future::TimeoutFuture::new(15_000).await;
+            if let Ok(Some(_)) = auto_refresh_status_once().await {
+                if let Ok(list) = fetch_tasks(100).await {
+                    ctx.tasks.set(list);
+                }
+                if let Ok(list) = fetch_history(100).await {
+                    ctx.history.set(list);
                 }
             }
         }
@@ -793,7 +995,7 @@ fn SmsVerifyOverlay() -> impl IntoView {
     let code = RwSignal::new(String::new());
     let err = RwSignal::new(String::new());
     let submitting = RwSignal::new(false);
-    let last_task = RwSignal::new(String::new());
+    let was_pending = RwSignal::new(false);
 
     let pending = Memo::new(move |_| {
         ctx.tasks
@@ -802,47 +1004,54 @@ fn SmsVerifyOverlay() -> impl IntoView {
             .find(|t| t.status == "running" && t.awaiting_input.as_deref() == Some("sms_code"))
     });
 
+
+    // 弹窗每次从无到有出现时重置输入与按钮状态；验证码错误后平台再次要求输入可重新填写
     Effect::new(move |_| {
-        let current_id = pending.get().map(|t| t.id).unwrap_or_default();
-        if current_id != last_task.get_untracked() {
-            last_task.set(current_id);
+        let now = pending.get().is_some();
+        if now && !was_pending.get_untracked() {
             code.set(String::new());
             err.set(String::new());
             submitting.set(false);
         }
+        was_pending.set(now);
+    });
+
+    let submit_sms: std::sync::Arc<dyn Fn(String, String) + Send + Sync> =
+        std::sync::Arc::new(move |task_id: String, raw: String| {
+        if submitting.get_untracked() {
+            return;
+        }
+        let value = raw.trim().to_string();
+        if value.is_empty() {
+            err.set("请输入短信验证码".into());
+            return;
+        }
+        submitting.set(true);
+        err.set(String::new());
+        spawn_local(async move {
+            match submit_sms_code(&task_id, &value).await {
+                Ok(_) => {
+                    // 保持提交中状态直到任务等待状态被刷新清除，避免重复提交
+                    code.set(String::new());
+                    show_toast(&ctx, "success", "验证码已提交，等待平台验证");
+                    refresh_tasks(ctx);
+                }
+                Err(e) => {
+                    submitting.set(false);
+                    err.set(e);
+                }
+            }
+        });
     });
 
     view! {
         {move || {
             pending.get().map(|task| {
                 let id_submit = task.id.clone();
-                let on_submit = move |_| {
-                    if submitting.get_untracked() {
-                        return;
-                    }
-                    let value = code.get_untracked().trim().to_string();
-                    if value.is_empty() {
-                        err.set("请输入短信验证码".into());
-                        return;
-                    }
-                    submitting.set(true);
-                    err.set(String::new());
-                    let task_id = id_submit.clone();
-                    spawn_local(async move {
-                        match submit_sms_code(&task_id, &value).await {
-                            Ok(_) => {
-                                submitting.set(false);
-                                code.set(String::new());
-                                show_toast(&ctx, "success", "验证码已提交，等待平台验证");
-                                refresh_tasks(ctx);
-                            }
-                            Err(e) => {
-                                submitting.set(false);
-                                err.set(e);
-                            }
-                        }
-                    });
-                };
+                let submit_click = submit_sms.clone();
+                let on_submit = move |_| submit_click(id_submit.clone(), code.get_untracked());
+                let id_key = task.id.clone();
+                let submit_key = submit_sms.clone();
                 let id_cancel = task.id.clone();
                 let on_cancel = move |_| {
                     let task_id = id_cancel.clone();
@@ -862,7 +1071,6 @@ fn SmsVerifyOverlay() -> impl IntoView {
                             <div class="sms-head">
                                 <div class="sms-icon"><Icon name="phone"/></div>
                                 <div>
-                                    <div class="modal-kicker">"SECURITY CHECK"</div>
                                     <div class="modal-title">"需要短信验证"</div>
                                     <div class="modal-sub">
                                         {format!("{} · {} · {}", platform_label(&task.platform), task.account_name, task.title)}
@@ -878,7 +1086,9 @@ fn SmsVerifyOverlay() -> impl IntoView {
                                 inputmode="numeric"
                                 autocomplete="one-time-code"
                                 maxlength="8"
+                                autofocus=true
                                 placeholder="请输入短信验证码"
+                                disabled=move || submitting.get()
                                 prop:value=move || code.get()
                                 on:input=move |ev| {
                                     let v: String = event_target_value(&ev)
@@ -888,6 +1098,12 @@ fn SmsVerifyOverlay() -> impl IntoView {
                                         .collect();
                                     code.set(v);
                                 }
+                                on:keydown=move |ev| {
+                                    if ev.key() == "Enter" {
+                                        ev.prevent_default();
+                                        submit_key(id_key.clone(), code.get_untracked());
+                                    }
+                                }
                             />
                             {move || {
                                 let msg = err.get();
@@ -896,7 +1112,7 @@ fn SmsVerifyOverlay() -> impl IntoView {
                             <div class="sms-actions">
                                 <button class="btn btn-ghost" on:click=on_cancel>"取消任务"</button>
                                 <button class="btn btn-primary" disabled=move || submitting.get() on:click=on_submit>
-                                    {move || if submitting.get() { "提交中…" } else { "提交验证" }}
+                                    {move || if submitting.get() { "验证中…" } else { "提交验证" }}
                                 </button>
                             </div>
                             <div class="sms-hint">
@@ -971,7 +1187,8 @@ fn PlatformSettings(
     let supports_shoot = dmeta.supports_shoot_info;
     let t_limit = override_title_limit(pid);
     let d_limit = override_desc_limit(pid);
-    let show_frames = RwSignal::new(false);
+    // 候选封面帧默认展开，选视频后可直接点选首图，无需额外一次点击
+    let show_frames = RwSignal::new(true);
 
     let pick_portrait = move |_| {
         spawn_local(async move {
@@ -1105,9 +1322,15 @@ fn PlatformSettings(
                         <button
                             type="button"
                             class="link-btn"
-                            on:click=move |_| show_frames.update(|v| *v = !*v)
+                            on:click=move |_| {
+                                if video_analysis.get_untracked().is_none() {
+                                    show_toast(&ctx, "info", "请先在左侧选择视频，选定后会自动显示候选封面帧");
+                                    return;
+                                }
+                                show_frames.update(|v| *v = !*v);
+                            }
                         >
-                            {move || if show_frames.get() { "收起截取" } else { "视频中截取" }}
+                            {move || if show_frames.get() && video_analysis.get().is_some() { "收起截取" } else { "视频中截取" }}
                         </button>
                         <button type="button" class="link-btn" on:click=pick_portrait>"上传封面"</button>
                         <div class="rmb-cover-filename">
@@ -1154,9 +1377,7 @@ fn PlatformSettings(
                         return None;
                     }
                     let Some(info) = video_analysis.get() else {
-                        return Some(view! {
-                            <div class="rmb-hint">"请先在左侧选择视频，再使用「视频中截取」选择首图。"</div>
-                        }.into_any());
+                        return None;
                     };
                     if info.frames.is_empty() {
                         return None;
@@ -1458,6 +1679,17 @@ fn PublishView() -> impl IntoView {
     let editor_actions = RwSignal::new(HashMap::<String, PresetAction>::new());
     let editor_saving = RwSignal::new(false);
     let editor_error = RwSignal::new(Option::<String>::None);
+    let editor_esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape"
+            && editor_kind.get_untracked().is_some()
+            && !editor_saving.get_untracked()
+        {
+            ev.prevent_default();
+            editor_kind.set(None);
+            editor_error.set(None);
+        }
+    });
+    on_cleanup(move || editor_esc.remove());
 
     // 默认发布账号：四平台统一在发布页初始化/纠正，不依赖当前打开的是哪个平台面板
     // （每平台固定 1 个账号；账号列表刷新后自动选择可用账号，失效账号仍展示但会被拦截）
@@ -1495,6 +1727,7 @@ fn PublishView() -> impl IntoView {
                 Ok(Some(path)) => {
                     // 先授权 asset 协议，确保 <video> 立即加载成功
                     let _ = allow_asset_file(&path).await;
+                    submitted_count.set(None);
                     video_path.set(path.clone());
                     video_analysis.set(None);
                     video_error.set(String::new());
@@ -1549,6 +1782,107 @@ fn PublishView() -> impl IntoView {
         }
     };
     let add_tags = move |_| add_tags_action();
+
+    // ---------------- 发布草稿：自动保存（900ms 防抖）与启动恢复 ----------------
+    let draft_id = RwSignal::new(Option::<String>::None);
+    let draft_ready = RwSignal::new(false);
+    let draft_version = RwSignal::new(0u64);
+    spawn_local(async move {
+        if let Ok(list) = fetch_drafts().await {
+            if let Some(draft) = list.into_iter().find(|d| d.name == "publish-autosave") {
+                draft_id.set(Some(draft.id.clone()));
+                let p = &draft.payload;
+                if let Some(v) = p.get("title").and_then(Value::as_str) {
+                    title.set(v.to_string());
+                }
+                if let Some(v) = p.get("desc").and_then(Value::as_str) {
+                    desc.set(v.to_string());
+                }
+                if let Some(arr) = p.get("tags").and_then(Value::as_array) {
+                    tags.set(
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect(),
+                    );
+                }
+                if let Some(v) = p.get("schedule").and_then(Value::as_str) {
+                    schedule.set(v.to_string());
+                }
+                if let Some(v) = p.get("scheduleEnabled").and_then(Value::as_bool) {
+                    schedule_enabled.set(v);
+                }
+                extras.load_json(p.get("extras"));
+                decls.load_json(p.get("declarations"));
+                if let Some(sel) = p.get("selection") {
+                    if let Some(v) = sel.get("douyin").and_then(Value::as_bool) {
+                        sel_douyin.set(v);
+                    }
+                    if let Some(v) = sel.get("kuaishou").and_then(Value::as_bool) {
+                        sel_kuaishou.set(v);
+                    }
+                    if let Some(v) = sel.get("tencent").and_then(Value::as_bool) {
+                        sel_tencent.set(v);
+                    }
+                    if let Some(v) = sel.get("weibo").and_then(Value::as_bool) {
+                        sel_weibo.set(v);
+                    }
+                }
+                if let Some(v) = p.get("activePlatform").and_then(Value::as_str) {
+                    if matches!(v, "douyin" | "kuaishou" | "tencent" | "weibo") {
+                        active_platform.set(v.to_string());
+                    }
+                }
+                show_toast(&ctx, "info", "已恢复上次未提交的发布草稿（文案与平台设置）");
+            }
+        }
+        draft_ready.set(true);
+    });
+    Effect::new(move |_| {
+        if !draft_ready.get() {
+            return;
+        }
+        let payload = json!({
+            "title": title.get(),
+            "desc": desc.get(),
+            "tags": tags.get(),
+            "schedule": schedule.get(),
+            "scheduleEnabled": schedule_enabled.get(),
+            "activePlatform": active_platform.get(),
+            "selection": {
+                "douyin": sel_douyin.get(),
+                "kuaishou": sel_kuaishou.get(),
+                "tencent": sel_tencent.get(),
+                "weibo": sel_weibo.get(),
+            },
+            "extras": extras.to_json(),
+            "declarations": decls.to_json(),
+        });
+        let meaningful = !title.get().trim().is_empty()
+            || !desc.get().trim().is_empty()
+            || !tags.get().is_empty()
+            || !schedule.get().trim().is_empty()
+            || !extras.is_pristine()
+            || !decls.is_pristine();
+        let version = draft_version.get_untracked().wrapping_add(1);
+        draft_version.set(version);
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(900).await;
+            if draft_version.get_untracked() != version || submitting.get_untracked() {
+                return;
+            }
+            if !meaningful {
+                if let Some(id) = draft_id.get_untracked() {
+                    let _ = delete_draft(&id).await;
+                    draft_id.set(None);
+                }
+                return;
+            }
+            let id = draft_id.get_untracked();
+            if let Ok(saved) = save_draft(id.as_deref(), "publish-autosave", payload).await {
+                draft_id.set(Some(saved.id));
+            }
+        });
+    });
 
     // 打开自定义编辑器：预填「已保存自定义 → 否则系统默认」的四平台映射
     let open_preset_editor = move |kind: PresetKind| {
@@ -2021,11 +2355,22 @@ fn PublishView() -> impl IntoView {
                 "videoPath": video,
                 "items": items,
                 "autoStart": true,
+                "requestId": format!(
+                    "ui_{:.0}_{:.0}",
+                    js_sys::Date::now(),
+                    js_sys::Math::random() * 1_000_000_000.0
+                ),
             });
             match submit_publish(req).await {
                 Ok(res) => {
                     let n = res.task_ids.len();
                     submitted_count.set(Some(n));
+                    if let Some(id) = draft_id.get_untracked() {
+                        spawn_local(async move {
+                            let _ = delete_draft(&id).await;
+                        });
+                        draft_id.set(None);
+                    }
                     show_toast(
                         &ctx,
                         "success",
@@ -2058,19 +2403,18 @@ fn PublishView() -> impl IntoView {
             }}
             <section class="card preset-card">
                 <div class="preset-head preset-head-row">
-                    <div>
-                        <div class="card-kicker">"SMART PRESETS"</div>
+                    <div class="preset-heading">
                         <div class="card-title preset-title">"作品类型一键套用"</div>
-                        <div class="preset-desc">"按融媒宝习惯批量设置原创 / 转载 / AI 生成；每套预设支持按平台自定义映射并自动保存，下次直接沿用；未自定义时使用默认映射并标注「默认」。"</div>
+                        <div class="preset-desc">"一键同步四平台声明，套用后仍可在右侧单独调整"</div>
                     </div>
                     <span class="preset-save-hint">
                         <Icon name="shield"/>
-                        "自定义映射自动保存 · 重启后继续沿用"
+                        "自定义映射自动保存"
                     </span>
                 </div>
                 <div class="preset-grid">
-                    <div class="preset-item">
-                        <button type="button" class="preset-btn preset-original" on:click=move |_| apply_preset_ui(PresetKind::Original)>
+                    <div class="preset-item preset-original">
+                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Original)>
                             <span class="preset-ico">"原"</span>
                             <span class="preset-text">
                                 <b>
@@ -2079,17 +2423,10 @@ fn PublishView() -> impl IntoView {
                                         {move || if ctx.preset_overrides.get().original.is_empty() { "默认" } else { "已自定义" }}
                                     </span>
                                 </b>
-                                <small>"按四平台映射套用原创设置，套用后仍可在右侧单平台微调"</small>
+                                <small>"套用原创声明设置"</small>
                             </span>
                         </button>
                         <div class="preset-item-foot">
-                            <span class="preset-source">
-                                {move || if ctx.preset_overrides.get().original.is_empty() {
-                                    "默认映射 · 点击自定义可按平台调整"
-                                } else {
-                                    "沿用上次自定义映射"
-                                }}
-                            </span>
                             <button
                                 type="button"
                                 class="link-btn preset-edit-btn"
@@ -2097,8 +2434,8 @@ fn PublishView() -> impl IntoView {
                             >"自定义"</button>
                         </div>
                     </div>
-                    <div class="preset-item">
-                        <button type="button" class="preset-btn preset-repost" on:click=move |_| apply_preset_ui(PresetKind::Repost)>
+                    <div class="preset-item preset-repost">
+                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Repost)>
                             <span class="preset-ico">"转"</span>
                             <span class="preset-text">
                                 <b>
@@ -2107,17 +2444,10 @@ fn PublishView() -> impl IntoView {
                                         {move || if ctx.preset_overrides.get().repost.is_empty() { "默认" } else { "已自定义" }}
                                     </span>
                                 </b>
-                                <small>"按四平台映射套用转载设置，套用后仍可在右侧单平台微调"</small>
+                                <small>"套用转载声明设置"</small>
                             </span>
                         </button>
                         <div class="preset-item-foot">
-                            <span class="preset-source">
-                                {move || if ctx.preset_overrides.get().repost.is_empty() {
-                                    "默认映射 · 点击自定义可按平台调整"
-                                } else {
-                                    "沿用上次自定义映射"
-                                }}
-                            </span>
                             <button
                                 type="button"
                                 class="link-btn preset-edit-btn"
@@ -2125,8 +2455,8 @@ fn PublishView() -> impl IntoView {
                             >"自定义"</button>
                         </div>
                     </div>
-                    <div class="preset-item">
-                        <button type="button" class="preset-btn preset-ai" on:click=move |_| apply_preset_ui(PresetKind::Ai)>
+                    <div class="preset-item preset-ai">
+                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Ai)>
                             <span class="preset-ico">"AI"</span>
                             <span class="preset-text">
                                 <b>
@@ -2135,17 +2465,10 @@ fn PublishView() -> impl IntoView {
                                         {move || if ctx.preset_overrides.get().ai.is_empty() { "默认" } else { "已自定义" }}
                                     </span>
                                 </b>
-                                <small>"按四平台映射标注 AI 生成内容，套用后仍可在右侧单平台微调"</small>
+                                <small>"套用 AI 生成标注设置"</small>
                             </span>
                         </button>
                         <div class="preset-item-foot">
-                            <span class="preset-source">
-                                {move || if ctx.preset_overrides.get().ai.is_empty() {
-                                    "默认映射 · 点击自定义可按平台调整"
-                                } else {
-                                    "沿用上次自定义映射"
-                                }}
-                            </span>
                             <button
                                 type="button"
                                 class="link-btn preset-edit-btn"
@@ -2230,7 +2553,7 @@ fn PublishView() -> impl IntoView {
                                                             info.duration, info.width, info.height, info.fps
                                                         )}</span>
                                                         <span class="video-meta-ok">{format!(
-                                                            "已自动抓取 {} 张候选封面，可在右侧「封面 → 视频中截取」更换首图",
+                                                            "已自动抓取 {} 张候选封面帧，可在右侧直接点选更换首图",
                                                             info.frames.len()
                                                         )}</span>
                                                     </div>
@@ -2799,6 +3122,13 @@ fn AssetsView() -> impl IntoView {
     let error = RwSignal::new(String::new());
     let confirm = RwSignal::new(Option::<PlatformWork>::None);
     let deleting = RwSignal::new(false);
+    let confirm_esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && confirm.get_untracked().is_some() && !deleting.get_untracked() {
+            ev.prevent_default();
+            confirm.set(None);
+        }
+    });
+    on_cleanup(move || confirm_esc.remove());
 
     Effect::new(move |_| {
         let pid = platform.get();
@@ -2824,7 +3154,7 @@ fn AssetsView() -> impl IntoView {
         ("weibo", "微博"),
     ];
 
-    let load_works = move |_| {
+    let load_works = move || {
         if loading.get_untracked() {
             return;
         }
@@ -2858,6 +3188,19 @@ fn AssetsView() -> impl IntoView {
             }
         });
     };
+
+    // 进入页面或切换平台后自动读取一次作品列表（无需先点「读取作品」），失败后可手动重试
+    Effect::new(move |_| {
+        let pid = platform.get();
+        let acc = account.get();
+        if pid == "weibo" || acc.is_empty() {
+            return;
+        }
+        if loaded.get_untracked() || loading.get_untracked() {
+            return;
+        }
+        load_works();
+    });
 
     let do_delete = move |_| {
         if deleting.get_untracked() {
@@ -2919,6 +3262,9 @@ fn AssetsView() -> impl IntoView {
                                         class="asset-tab"
                                         class:active=move || platform.get() == id_active
                                         on:click=move |_| {
+                                            if platform.get_untracked() == id_click {
+                                                return;
+                                            }
                                             platform.set(id_click.clone());
                                             works.set(Vec::new());
                                             loaded.set(false);
@@ -2969,10 +3315,10 @@ fn AssetsView() -> impl IntoView {
                             disabled=move || {
                                 loading.get() || platform.get() == "weibo" || account.get().is_empty()
                             }
-                            on:click=load_works
+                            on:click=move |_| load_works()
                         >
                             <Icon name="refresh"/>
-                            {move || if loading.get() { "读取中…" } else { "读取作品" }}
+                            {move || if loading.get() { "读取中…" } else if loaded.get() { "刷新作品" } else { "重新读取" }}
                         </button>
                     </div>
                 </div>
@@ -3015,8 +3361,9 @@ fn AssetsView() -> impl IntoView {
                     if !loaded.get() {
                         return Some(view! {
                             <div class="asset-state">
-                                <div class="asset-state-title">"选择账号并读取作品"</div>
-                                <div class="asset-state-sub">"读取后可在此查看作品状态，并执行撤销 / 删除。"</div>
+                                <span class="mini-spinner"></span>
+                                <div class="asset-state-title">"正在准备读取作品…"</div>
+                                <div class="asset-state-sub">"读取后会自动展示作品列表，可直接执行撤销 / 删除。"</div>
                             </div>
                         }.into_any());
                     }
@@ -3056,6 +3403,7 @@ fn AssetsView() -> impl IntoView {
                                         format!("作品 ID {}", w.work_id)
                                     };
                                     let w_click = w.clone();
+                                    let no_title = w.title.trim().is_empty();
                                     view! {
                                         <div class="work-row">
                                             <WorkCover cover_url=w.cover_url.clone() />
@@ -3069,13 +3417,18 @@ fn AssetsView() -> impl IntoView {
                                                     {(!id_text.is_empty()).then(|| view! {
                                                         <span class="work-id">{format!(" · {}", id_text)}</span>
                                                     })}
+                                                    {no_title.then(|| view! {
+                                                        <span class="work-id">" · 无标题作品请到平台后台删除"</span>
+                                                    })}
                                                 </div>
                                             </div>
                                             <div class="work-actions">
                                                 <button
                                                     class="btn btn-ghost btn-sm danger"
+                                                    disabled=move || no_title
+                                                    title=if no_title { "无标题作品无法按标题自动定位，请到平台后台手动删除" } else { "撤销并删除作品" }
                                                     on:click=move |_| confirm.set(Some(w_click.clone()))
-                                                >"撤销并删除"</button>
+                                                >{if no_title { "无法自动删除" } else { "撤销并删除" }}</button>
                                             </div>
                                         </div>
                                     }
@@ -3170,10 +3523,9 @@ fn bounds_similar(a: &EmbeddedBounds, b: &EmbeddedBounds) -> bool {
 fn AccountsView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     // 从发布页「去账号矩阵登录」带入的平台优先，否则默认抖音
-    let initial_platform = ctx
-        .pending_accounts_platform
-        .get_untracked()
-        .unwrap_or_else(|| "douyin".to_string());
+    let pending_platform = ctx.pending_accounts_platform.get_untracked();
+    let came_from_publish = pending_platform.is_some();
+    let initial_platform = pending_platform.unwrap_or_else(|| "douyin".to_string());
     ctx.pending_accounts_platform.set(None);
     let selected_platform = RwSignal::new(initial_platform);
     let selected_account = RwSignal::new(String::new());
@@ -3184,8 +3536,18 @@ fn AccountsView() -> impl IntoView {
     let open_error = RwSignal::new(Option::<String>::None);
     let delete_confirm = RwSignal::new(false);
     let checking = RwSignal::new(false);
+    let delete_esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && delete_confirm.get_untracked() {
+            ev.prevent_default();
+            delete_confirm.set(false);
+        }
+    });
+    on_cleanup(move || delete_esc.remove());
     let alive = Arc::new(AtomicBool::new(true));
     let last_bounds = Arc::new(Mutex::new(Option::<EmbeddedBounds>::None));
+    // 打开请求采用 latest-wins 队列：打开过程中连续点击平台只保留最后一次请求，避免旧请求被丢弃或串页
+    let pending_open: Arc<Mutex<Option<(String, Option<String>, bool)>>> = Arc::new(Mutex::new(None));
+    let open_running = Arc::new(AtomicBool::new(false));
 
     let active_account = Memo::new(move |_| {
         let id = selected_account.get();
@@ -3198,64 +3560,74 @@ fn AccountsView() -> impl IntoView {
     // 统一的“打开内嵌浏览器”入口：计算视口位置后调用 Rust 创建/切换真实子 WebView
     let last_bounds_for_open = last_bounds.clone();
     let alive_for_open = alive.clone();
+    let pending_for_open = pending_open.clone();
+    let running_for_open = open_running.clone();
     let open_embedded: Arc<dyn Fn(String, Option<String>, bool) + Send + Sync> =
         Arc::new(move |platform, account_id, fresh| {
+            if let Ok(mut slot) = pending_for_open.lock() {
+                *slot = Some((platform, account_id, fresh));
+            }
+            if running_for_open.swap(true, Ordering::SeqCst) {
+                // 已有 worker 在处理队列，它会在当前请求完成后自动取出最新请求
+                return;
+            }
             let bounds_slot = last_bounds_for_open.clone();
             let alive_task = alive_for_open.clone();
+            let pending = pending_for_open.clone();
+            let running = running_for_open.clone();
             spawn_local(async move {
-                // 串行化打开请求：前一次打开进行中时排队等待，避免快速点击导致选中项与页面不一致
-                for _ in 0..120 {
+                loop {
                     if !alive_task.load(Ordering::Relaxed) {
+                        running.store(false, Ordering::SeqCst);
                         return;
                     }
-                    if !opening.get_untracked() {
-                        break;
-                    }
-                    gloo_timers::future::TimeoutFuture::new(30).await;
-                }
-                if !alive_task.load(Ordering::Relaxed) || opening.get_untracked() {
-                    return;
-                }
-                opening.set(true);
-                open_error.set(None);
-                delete_confirm.set(false);
-                embedded.set(None);
+                    let next = pending.lock().ok().and_then(|mut slot| slot.take());
+                    let Some((platform, account_id, fresh)) = next else {
+                        running.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    opening.set(true);
+                    open_error.set(None);
+                    delete_confirm.set(false);
+                    embedded.set(None);
 
-                let mut found = None;
-                for _ in 0..50 {
-                    if !alive_task.load(Ordering::Relaxed) {
+                    let mut found = None;
+                    for _ in 0..50 {
+                        if !alive_task.load(Ordering::Relaxed) {
+                            opening.set(false);
+                            running.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        if let Some(b) = stage_bounds() {
+                            found = Some(b);
+                            break;
+                        }
+                        gloo_timers::future::TimeoutFuture::new(40).await;
+                    }
+                    let Some(bounds) = found else {
                         opening.set(false);
+                        open_error.set(Some("内嵌浏览器区域尚未就绪，请点击重试".into()));
+                        continue;
+                    };
+                    let result = embedded_open(&platform, account_id.as_deref(), fresh, &bounds).await;
+                    if !alive_task.load(Ordering::Relaxed) {
+                        // 打开过程中已离开账号矩阵：确保刚创建的子 WebView 被关闭
+                        let _ = embedded_close().await;
+                        opening.set(false);
+                        running.store(false, Ordering::SeqCst);
                         return;
                     }
-                    if let Some(b) = stage_bounds() {
-                        found = Some(b);
-                        break;
+                    match result {
+                        Ok(st) => {
+                            *bounds_slot.lock().unwrap() = Some(bounds);
+                            embedded.set(Some(st));
+                        }
+                        Err(e) => {
+                            embedded.set(None);
+                            open_error.set(Some(e));
+                        }
                     }
-                    gloo_timers::future::TimeoutFuture::new(40).await;
-                }
-                let Some(bounds) = found else {
                     opening.set(false);
-                    open_error.set(Some("内嵌浏览器区域尚未就绪，请点击重试".into()));
-                    return;
-                };
-                let result = embedded_open(&platform, account_id.as_deref(), fresh, &bounds).await;
-                if !alive_task.load(Ordering::Relaxed) {
-                    // 打开过程中已离开账号矩阵：确保刚创建的子 WebView 被关闭
-                    let _ = embedded_close().await;
-                    opening.set(false);
-                    return;
-                }
-                match result {
-                    Ok(st) => {
-                        *bounds_slot.lock().unwrap() = Some(bounds);
-                        embedded.set(Some(st));
-                        opening.set(false);
-                    }
-                    Err(e) => {
-                        embedded.set(None);
-                        open_error.set(Some(e));
-                        opening.set(false);
-                    }
                 }
             });
         });
@@ -3436,9 +3808,17 @@ fn AccountsView() -> impl IntoView {
                         "点击左侧平台即可在右侧直接操作平台真实网页；每个平台保留 1 个账号，未登录可直接扫码。"
                     </span>
                 </div>
-                <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_accounts(ctx)>
-                    <Icon name="refresh"/>"刷新"
-                </button>
+                <div class="toolbar-actions">
+                    {came_from_publish.then(|| view! {
+                        <button class="btn btn-primary btn-sm" on:click=move |_| ctx.view.set(View::Publish)>
+                            <Icon name="back"/>
+                            "返回发布中心"
+                        </button>
+                    })}
+                    <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_accounts(ctx)>
+                        <Icon name="refresh"/>"刷新"
+                    </button>
+                </div>
             </div>
 
             <div class="matrix-workspace">
@@ -3826,6 +4206,59 @@ fn AccountsView() -> impl IntoView {
 fn TasksView() -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     let tab = RwSignal::new("all");
+    let platform_filter = RwSignal::new("all".to_string());
+    let state_filter = RwSignal::new("all".to_string());
+    let query = RwSignal::new(String::new());
+    let detail_task = RwSignal::new(Option::<String>::None);
+    let drawer_esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && detail_task.get_untracked().is_some() {
+            ev.prevent_default();
+            detail_task.set(None);
+        }
+    });
+    on_cleanup(move || drawer_esc.remove());
+
+    let filtered = Memo::new(move |_| {
+        let source = if tab.get() == "history" {
+            ctx.history.get()
+        } else {
+            ctx.tasks.get()
+        };
+        let pf = platform_filter.get();
+        let sf = state_filter.get();
+        let q = query.get().trim().to_lowercase();
+        source
+            .into_iter()
+            .filter(|t| {
+                if pf != "all" && t.platform != pf {
+                    return false;
+                }
+                let state = task_effective_state(t);
+                let state_ok = match sf.as_str() {
+                    "all" => true,
+                    "active" => matches!(t.status.as_str(), "queued" | "running"),
+                    "reviewing" => {
+                        matches!(state.as_str(), "reviewing" | "submitted")
+                            || (t.status == "success" && state.is_empty())
+                    }
+                    "published" => state == "published",
+                    "failed" => {
+                        state == "failed" || matches!(t.status.as_str(), "failed" | "cancelled")
+                    }
+                    _ => true,
+                };
+                if !state_ok {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                t.title.to_lowercase().contains(&q)
+                    || t.account_name.to_lowercase().contains(&q)
+                    || t.id.to_lowercase().contains(&q)
+            })
+            .collect::<Vec<_>>()
+    });
 
     view! {
         <div class="page tasks-page">
@@ -3834,11 +4267,47 @@ fn TasksView() -> impl IntoView {
                     <button class:active=move || tab.get() == "all" on:click=move |_| tab.set("all")>"全部任务"</button>
                     <button class:active=move || tab.get() == "history" on:click=move |_| tab.set("history")>"发布历史"</button>
                 </div>
-                <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_tasks(ctx)>
-                    <Icon name="refresh"/>"刷新"
-                </button>
+                <div class="toolbar-actions">
+                    <button class="btn btn-ghost btn-sm" on:click=move |_| refresh_tasks(ctx)>
+                        <Icon name="refresh"/>"刷新"
+                    </button>
+                </div>
             </div>
-            <div class="stats-row">
+            <div class="task-filters">
+                <select
+                    class="select filter-select"
+                    prop:value=move || platform_filter.get()
+                    on:change=move |ev| platform_filter.set(event_target_value(&ev))
+                >
+                    <option value="all">"全部平台"</option>
+                    <option value="douyin">"抖音"</option>
+                    <option value="kuaishou">"快手"</option>
+                    <option value="tencent">"视频号"</option>
+                    <option value="weibo">"微博"</option>
+                </select>
+                <select
+                    class="select filter-select"
+                    prop:value=move || state_filter.get()
+                    on:change=move |ev| state_filter.set(event_target_value(&ev))
+                >
+                    <option value="all">"全部状态"</option>
+                    <option value="active">"进行中"</option>
+                    <option value="reviewing">"审核中 / 已提交"</option>
+                    <option value="published">"已发布"</option>
+                    <option value="failed">"失败 / 未通过"</option>
+                </select>
+                <input
+                    class="input filter-search"
+                    type="text"
+                    placeholder="搜索标题 / 账号 / 任务 ID"
+                    prop:value=move || query.get()
+                    on:input=move |ev| query.set(event_target_value(&ev))
+                />
+                <span class="filter-count">
+                    {move || format!("共 {} 条", filtered.get().len())}
+                </span>
+            </div>
+            <div class="stats-row task-stats">
                 <div class="stat-card">
                     <div class="stat-label">"进行中"</div>
                     <div class="stat-value">
@@ -3846,55 +4315,79 @@ fn TasksView() -> impl IntoView {
                     </div>
                     <div class="stat-foot">"排队与发布中的任务"</div>
                 </div>
-                <div class="stat-card success">
-                    <div class="stat-label">"提交成功"</div>
+                <div class="stat-card warn-card">
+                    <div class="stat-label">"审核中 / 已提交"</div>
                     <div class="stat-value">
-                        {move || ctx.tasks.get().iter().filter(|t| t.status == "success").count()}
+                        {move || ctx.tasks.get().iter().filter(|t| t.status == "success" && matches!(task_effective_state(t).as_str(), "reviewing" | "submitted" | "")).count()}
                     </div>
-                    <div class="stat-foot">"含平台审核中与已发布"</div>
+                    <div class="stat-foot">"等待平台审核或转码"</div>
+                </div>
+                <div class="stat-card success">
+                    <div class="stat-label">"已发布"</div>
+                    <div class="stat-value">
+                        {move || ctx.tasks.get().iter().filter(|t| t.status == "success" && task_effective_state(t) == "published").count()}
+                    </div>
+                    <div class="stat-foot">"平台确认已发布"</div>
                 </div>
                 <div class="stat-card danger">
-                    <div class="stat-label">"失败 / 取消"</div>
+                    <div class="stat-label">"失败 / 未通过"</div>
                     <div class="stat-value">
-                        {move || ctx.tasks.get().iter().filter(|t| matches!(t.status.as_str(), "failed" | "cancelled")).count()}
+                        {move || ctx.tasks.get().iter().filter(|t| matches!(t.status.as_str(), "failed" | "cancelled") || (t.status == "success" && task_effective_state(t) == "failed")).count()}
                     </div>
-                    <div class="stat-foot">"可重试或重新提交"</div>
+                    <div class="stat-foot">"可重试或到平台后台处理"</div>
                 </div>
             </div>
             <div class="task-list">
                 {move || {
-                    let list = if tab.get() == "history" { ctx.history.get() } else { ctx.tasks.get() };
+                    let list = filtered.get();
                     if list.is_empty() {
-                        let empty_text = if tab.get() == "history" { "暂无发布历史" } else { "暂无任务，去发布中心提交第一条视频吧" };
+                        let has_filter = platform_filter.get() != "all"
+                            || state_filter.get() != "all"
+                            || !query.get().trim().is_empty();
+                        let empty_text = if has_filter {
+                            "没有符合筛选条件的任务"
+                        } else if tab.get() == "history" {
+                            "暂无发布历史"
+                        } else {
+                            "暂无任务，去发布中心提交第一条视频吧"
+                        };
                         view! {
                             <div class="empty-state">
-                                <div class="empty-icon">"📭"</div>
+                                <div class="empty-icon"><Icon name="tasks"/></div>
                                 <div>{empty_text}</div>
                             </div>
                         }.into_any()
                     } else {
                         view! {
                             <For
-                                each=move || if tab.get() == "history" { ctx.history.get() } else { ctx.tasks.get() }
+                                each=move || filtered.get()
                                 key=|t| t.id.clone()
-                                children=|t| view! { <TaskRow initial=t /> }
+                                children=move |t| view! { <TaskRow initial=t detail_task=detail_task /> }
                             />
                         }.into_any()
                     }
                 }}
             </div>
+            <TaskDetailDrawer detail_task=detail_task />
         </div>
     }
 }
 
 #[component]
-fn TaskRow(initial: Task) -> impl IntoView {
+fn TaskRow(initial: Task, detail_task: RwSignal<Option<String>>) -> impl IntoView {
     let ctx = expect_context::<AppCtx>();
     let task = RwSignal::new(initial);
     let task_id = task.get_untracked().id.clone();
     let result_pretty = Memo::new(move |_| {
         task.get()
             .result
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+    });
+    let payload_pretty = Memo::new(move |_| {
+        task.get()
+            .payload
             .as_ref()
             .filter(|v| !v.is_null())
             .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
@@ -3996,8 +4489,181 @@ fn TaskRow(initial: Task) -> impl IntoView {
                     <span>{move || format!("任务 {}", task.get().id)}</span>
                     <span>"·"</span>
                     <span>{move || format!("更新于 {}", short_time(&task.get().updated_at))}</span>
+                    {move || {
+                        let n = task.get().retry_count;
+                        (n > 0).then(|| view! {
+                            <span>"·"</span>
+                            <span>{format!("自动重试 {n} 次")}</span>
+                        })
+                    }}
                 </div>
+                {move || {
+                    let t = task.get();
+                    let result = t.result.as_ref();
+                    let log_file = result
+                        .and_then(|r| r.get("logFile"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let code = result
+                        .and_then(|r| r.get("errorCode"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let artifacts = result
+                        .and_then(|r| r.get("failureArtifacts"))
+                        .and_then(Value::as_array)
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let hint = error_code_hint(&code).to_string();
+                    if log_file.is_empty() && hint.is_empty() && artifacts == 0 {
+                        return None;
+                    }
+                    Some(view! {
+                        <div class="task-diagnostic">
+                            {(!hint.is_empty()).then(|| view! { <span class="task-error-hint">{hint}</span> })}
+                            {(!code.is_empty()).then(|| view! { <span class="task-error-code">{format!("错误码 {code}")}</span> })}
+                            {(artifacts > 0).then(|| view! { <span>{format!("失败现场 {artifacts} 个文件")}</span> })}
+                            {(!log_file.is_empty()).then(|| view! {
+                                <span class="task-log-path" title=log_file.clone()>{format!("日志：{log_file}")}</span>
+                            })}
+                        </div>
+                    })
+                }}
                 <div class="task-msg">{move || task.get().message.clone()}</div>
+                {move || -> Option<AnyView> {
+                    let t = task.get();
+                    let status = task_publish_status(&t).cloned()?;
+                    let state = status
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let label = status
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(state.as_str())
+                        .to_string();
+                    let checked = status
+                        .get("checkedAt")
+                        .and_then(Value::as_str)
+                        .map(short_minute)
+                        .unwrap_or_default();
+                    let raw = status
+                        .get("raw")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" / ")
+                        })
+                        .unwrap_or_default();
+                    let checks = status.get("checks").and_then(Value::as_u64).unwrap_or(1);
+                    let history: Vec<(String, String, String)> = status
+                        .get("history")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|e| {
+                                    let st = e.get("state")?.as_str()?.to_string();
+                                    let lb = e
+                                        .get("label")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(st.as_str())
+                                        .to_string();
+                                    let tm = e
+                                        .get("checkedAt")
+                                        .and_then(Value::as_str)
+                                        .map(short_minute)
+                                        .unwrap_or_default();
+                                    Some((tm, lb, st))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let is_real = task_is_real(&t);
+                    let account_invalid = ctx
+                        .accounts
+                        .get()
+                        .iter()
+                        .any(|a| a.id == t.account_id && a.status == "invalid");
+                    let can_auto_platform = is_real
+                        && matches!(t.platform.as_str(), "douyin" | "kuaishou" | "tencent");
+                    let has_title = !t.title.trim().is_empty();
+                    let auto_hint = if t.platform == "weibo" {
+                        "微博暂不支持自动回查，请到微博后台查看".to_string()
+                    } else if !is_real {
+                        String::new()
+                    } else if account_invalid {
+                        "账号登录态已失效，请到账号矩阵重新扫码登录后再回查".to_string()
+                    } else if !has_title {
+                        "无标题作品无法按标题定位回查，请到平台后台查看状态".to_string()
+                    } else {
+                        match state.as_str() {
+                            "published" => "平台已审核通过并发布".to_string(),
+                            "failed" => "平台审核未通过，请到平台后台查看原因".to_string(),
+                            "draft" => "草稿已保存，尚未提交发布".to_string(),
+                            _ if can_auto_platform && checks > 14 => {
+                                "自动回查已暂停，可手动点击「回查状态」".to_string()
+                            }
+                            _ if can_auto_platform => {
+                                format!("后台将自动回查审核状态（第 {} 次检查）", checks)
+                            }
+                            _ => String::new(),
+                        }
+                    };
+                    let value_cls = match state.as_str() {
+                        "published" => "task-status-value ok",
+                        "failed" => "task-status-value err",
+                        "reviewing" | "submitted" => "task-status-value wait",
+                        _ => "task-status-value",
+                    };
+                    let history_count = history.len().saturating_sub(1);
+                    Some(
+                        view! {
+                            <div class="task-status-box">
+                                <div class="task-status-main">
+                                    <span class="task-status-label">"平台状态"</span>
+                                    <span class=value_cls>{label}</span>
+                                    <span class="task-status-time">
+                                        {if checked.is_empty() { "尚未回查".to_string() } else { format!("最近检查 {checked}") }}
+                                    </span>
+                                </div>
+                                {(!raw.is_empty() || !auto_hint.is_empty()).then(|| view! {
+                                    <div class="task-status-sub">
+                                        {(!raw.is_empty()).then(|| view! { <span>{format!("平台原文：{raw}")}</span> })}
+                                        {(!auto_hint.is_empty()).then(|| view! { <span>{auto_hint.clone()}</span> })}
+                                    </div>
+                                })}
+                                {(history_count > 0).then(|| view! {
+                                    <details class="status-history">
+                                        <summary>{format!("状态变更记录（{} 次）", history_count)}</summary>
+                                        <div class="status-history-list">
+                                            <For
+                                                each=move || history.clone()
+                                                key=|(time, label, state)| format!("{time}|{label}|{state}")
+                                                children={|(time, label, state)| {
+                                                    let cls = match state.as_str() {
+                                                        "published" => "status-history-item ok",
+                                                        "failed" => "status-history-item err",
+                                                        _ => "status-history-item",
+                                                    };
+                                                    view! {
+                                                        <div class=cls>
+                                                            <span>{time}</span>
+                                                            <span>{label}</span>
+                                                        </div>
+                                                    }
+                                                }}
+                                            />
+                                        </div>
+                                    </details>
+                                })}
+                            </div>
+                        }.into_any(),
+                    )
+                }}
                 <div class="progress thin">
                     <div class="progress-bar" style=move || format!("width:{}%", task.get().progress.clamp(0, 100))></div>
                 </div>
@@ -4009,37 +4675,329 @@ fn TaskRow(initial: Task) -> impl IntoView {
                         </details>
                     })
                 }}
+                {move || {
+                    payload_pretty.get().map(|pretty| view! {
+                        <details class="task-result">
+                            <summary>"查看发布参数"</summary>
+                            <pre>{pretty}</pre>
+                        </details>
+                    })
+                }}
             </div>
             <div class="task-actions">
                 {move || {
                     let t = task.get();
                     let can_cancel = matches!(t.status.as_str(), "queued" | "running");
                     let can_retry = matches!(t.status.as_str(), "failed" | "cancelled");
-                    let is_real = t
-                        .result
-                        .as_ref()
-                        .and_then(|r| r.get("fake"))
-                        .and_then(|v| v.as_bool())
-                        == Some(false);
-                    let can_refresh = t.status == "success"
+                    let is_real = task_is_real(&t);
+                    let can_refresh_real = t.status == "success"
                         && is_real
                         && matches!(t.platform.as_str(), "douyin" | "kuaishou" | "tencent");
+                    let account_invalid = ctx
+                        .accounts
+                        .get()
+                        .iter()
+                        .any(|a| a.id == t.account_id && a.status == "invalid");
+                    let can_refresh =
+                        can_refresh_real && !t.title.trim().is_empty() && !account_invalid;
+                    let refresh_title = if can_refresh {
+                        "立即回查平台审核状态"
+                    } else if account_invalid {
+                        "账号登录态已失效，请到账号矩阵重新扫码登录"
+                    } else {
+                        "无标题作品无法按标题定位回查，请到平台后台查看"
+                    };
+                    let detail_id = t.id.clone();
                     view! {
+                        <button
+                            class="btn btn-ghost btn-sm"
+                            on:click=move |_| detail_task.set(Some(detail_id.clone()))
+                        >"详情"</button>
                         {can_cancel.then(|| view! {
                             <button class="btn btn-ghost btn-sm" on:click=on_cancel.clone()>"取消"</button>
                         })}
                         {can_retry.then(|| view! {
                             <button class="btn btn-ghost btn-sm" on:click=on_retry.clone()>"重试"</button>
                         })}
-                        {can_refresh.then(|| view! {
-                            <button class="btn btn-ghost btn-sm" disabled=move || refreshing.get() on:click=on_refresh.clone()>
-                                {move || if refreshing.get() { "刷新中…" } else { "刷新状态" }}
+                        {can_refresh_real.then(|| view! {
+                            <button
+                                class="btn btn-ghost btn-sm"
+                                disabled=move || refreshing.get() || !can_refresh
+                                title=refresh_title
+                                on:click=on_refresh.clone()
+                            >
+                                {move || if refreshing.get() { "回查中…".to_string() } else if can_refresh { "回查状态".to_string() } else { "无法回查".to_string() }}
                             </button>
                         })}
                     }
                 }}
             </div>
         </div>
+    }
+}
+
+#[component]
+fn TaskDetailDrawer(detail_task: RwSignal<Option<String>>) -> impl IntoView {
+    let ctx = expect_context::<AppCtx>();
+    let log_text = RwSignal::new(String::new());
+    let log_loading = RwSignal::new(false);
+    let loaded_id = RwSignal::new(String::new());
+
+    let load_log = move |id: String| {
+        log_loading.set(true);
+        spawn_local(async move {
+            let text = match fetch_task_log_tail(&id, Some(200)).await {
+                Ok(t) => t,
+                Err(e) => format!("读取日志失败：{e}"),
+            };
+            if detail_task.get_untracked().as_deref() == Some(id.as_str()) {
+                log_text.set(text);
+                log_loading.set(false);
+            }
+        });
+    };
+
+    Effect::new(move |_| {
+        let Some(id) = detail_task.get() else {
+            loaded_id.set(String::new());
+            return;
+        };
+        if loaded_id.get_untracked() == id {
+            return;
+        }
+        loaded_id.set(id.clone());
+        log_text.set("正在读取日志…".into());
+        load_log(id);
+    });
+
+    view! {
+        {move || {
+            let Some(id) = detail_task.get() else { return None; };
+            let task = ctx
+                .tasks
+                .get()
+                .into_iter()
+                .find(|t| t.id == id)
+                .or_else(|| ctx.history.get().into_iter().find(|t| t.id == id));
+            let Some(t) = task else {
+                return Some(view! {
+                    <div class="drawer-layer">
+                        <div class="drawer-mask" on:click=move |_| detail_task.set(None)></div>
+                        <aside class="task-drawer">
+                            <div class="drawer-head">
+                                <div class="drawer-title">"任务不存在"</div>
+                                <button class="btn btn-ghost btn-sm" on:click=move |_| detail_task.set(None)>"关闭"</button>
+                            </div>
+                        </aside>
+                    </div>
+                }.into_any());
+            };
+            let status = task_publish_status(&t).cloned();
+            let state = task_effective_state(&t);
+            let (badge_label, badge_cls) = task_publish_badge(&t);
+            let status_label = status
+                .as_ref()
+                .and_then(|s| s.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let checked = status
+                .as_ref()
+                .and_then(|s| s.get("checkedAt"))
+                .and_then(Value::as_str)
+                .map(short_time)
+                .unwrap_or_else(|| "尚未回查".to_string());
+            let checks = status
+                .as_ref()
+                .and_then(|s| s.get("checks"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let raw = status
+                .as_ref()
+                .and_then(|s| s.get("raw"))
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" / "))
+                .unwrap_or_default();
+            let history: Vec<(String, String, String)> = status
+                .as_ref()
+                .and_then(|s| s.get("history"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| {
+                            let st = e.get("state")?.as_str()?.to_string();
+                            let lb = e
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or(st.as_str())
+                                .to_string();
+                            let tm = e
+                                .get("checkedAt")
+                                .and_then(Value::as_str)
+                                .map(short_time)
+                                .unwrap_or_default();
+                            Some((tm, lb, st))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let log_file = t.result.as_ref().and_then(|r| r.get("logFile")).and_then(Value::as_str).unwrap_or("").to_string();
+            let error_code = t.result.as_ref().and_then(|r| r.get("errorCode")).and_then(Value::as_str).unwrap_or("").to_string();
+            let error_hint = error_code_hint(&error_code).to_string();
+            let artifacts: Vec<String> = t
+                .result
+                .as_ref()
+                .and_then(|r| r.get("failureArtifacts"))
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let payload_pretty = t
+                .payload
+                .as_ref()
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+                .unwrap_or_default();
+            let result_pretty = t
+                .result
+                .as_ref()
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+                .unwrap_or_default();
+            let close = move |_| detail_task.set(None);
+            Some(view! {
+                <div class="drawer-layer">
+                    <div class="drawer-mask" on:click=move |_| detail_task.set(None)></div>
+                    <aside class="task-drawer" role="dialog" aria-modal="true" aria-label="任务详情">
+                        <div class="drawer-head">
+                            <div class="drawer-head-main">
+                                <span class="color-dot" style=format!("background:{}", platform_color(&t.platform))></span>
+                                <div>
+                                    <div class="drawer-title">{if t.title.trim().is_empty() { "（无标题作品）".to_string() } else { t.title.clone() }}</div>
+                                    <div class="drawer-sub">
+                                        {format!("{} · {} · 任务 {}", platform_label(&t.platform), t.account_name, t.id)}
+                                    </div>
+                                </div>
+                            </div>
+                            <button class="btn btn-ghost btn-sm" on:click=close.clone()>"关闭"</button>
+                        </div>
+                        <div class="drawer-body">
+                            <div class="drawer-badges">
+                                <span class=badge_cls>{badge_label}</span>
+                                {(!t.awaiting_input.as_deref().unwrap_or("").is_empty()).then(|| view! { <span class="badge badge-warn">"等待验证码"</span> })}
+                                <span class="badge badge-unknown">{format!("状态 {}", t.status)}</span>
+                                <span class="badge badge-unknown">{format!("进度 {}%", t.progress.clamp(0, 100))}</span>
+                                {(t.retry_count > 0).then(|| view! { <span class="badge badge-warn">{format!("自动重试 {} 次", t.retry_count)}</span> })}
+                            </div>
+                            <div class="task-msg">{t.message.clone()}</div>
+                            <div class="progress thin">
+                                <div class="progress-bar" style=format!("width:{}%", t.progress.clamp(0, 100))></div>
+                            </div>
+                            <div class="drawer-kv-grid">
+                                <div class="drawer-kv"><span>"创建时间"</span><code>{short_time(&t.created_at)}</code></div>
+                                <div class="drawer-kv"><span>"更新时间"</span><code>{short_time(&t.updated_at)}</code></div>
+                                <div class="drawer-kv"><span>"账号 ID"</span><code>{t.account_id.clone()}</code></div>
+                                <div class="drawer-kv"><span>"批次 / 请求 ID"</span><code>{t.batch_id.clone().unwrap_or_else(|| "—".into())}</code></div>
+                                <div class="drawer-kv"><span>"心跳时间"</span><code>{t.heartbeat_at.as_deref().map(short_time).unwrap_or_else(|| "—".into())}</code></div>
+                                <div class="drawer-kv"><span>"下次自动回查"</span><code>{t.status_next_check_at.as_deref().map(short_time).unwrap_or_else(|| "—".into())}</code></div>
+                            </div>
+                            {status.map(|_| {
+                                let history_count = history.len().saturating_sub(1);
+                                Some(view! {
+                                    <section class="drawer-section">
+                                        <div class="drawer-section-title">"平台审核状态"</div>
+                                        <div class="drawer-kv-grid">
+                                            <div class="drawer-kv"><span>"状态"</span><code>{if status_label.is_empty() { state.clone() } else { status_label.clone() }}</code></div>
+                                            <div class="drawer-kv"><span>"最近检查"</span><code>{checked.clone()}</code></div>
+                                            <div class="drawer-kv"><span>"检查次数"</span><code>{format!("{} / 14", checks)}</code></div>
+                                            <div class="drawer-kv"><span>"失败回查次数"</span><code>{t.status_fail_count.to_string()}</code></div>
+                                        </div>
+                                        {(!raw.is_empty()).then(|| view! { <div class="drawer-note">{format!("平台原文：{raw}")}</div> })}
+                                        {(history_count > 0).then(|| view! {
+                                            <div class="status-history-list">
+                                                <For
+                                                    each=move || history.clone()
+                                                    key=|(time, label, state)| format!("{time}|{label}|{state}")
+                                                    children={|(time, label, state)| {
+                                                        let cls = match state.as_str() {
+                                                            "published" => "status-history-item ok",
+                                                            "failed" => "status-history-item err",
+                                                            _ => "status-history-item",
+                                                        };
+                                                        view! { <div class=cls><span>{time}</span><span>{label}</span></div> }
+                                                    }}
+                                                />
+                                            </div>
+                                        })}
+                                    </section>
+                                })
+                            }).flatten()}
+                            {(!error_hint.is_empty() || !error_code.is_empty()).then(|| view! {
+                                <section class="drawer-section">
+                                    <div class="drawer-section-title">"错误诊断"</div>
+                                    <div class="task-diagnostic">
+                                        {(!error_hint.is_empty()).then(|| view! { <span class="task-error-hint">{error_hint.clone()}</span> })}
+                                        {(!error_code.is_empty()).then(|| view! { <span class="task-error-code">{format!("错误码 {error_code}")}</span> })}
+                                    </div>
+                                </section>
+                            })}
+                            {(!artifacts.is_empty()).then(|| view! {
+                                <section class="drawer-section">
+                                    <div class="drawer-section-title">{format!("失败现场（{} 个文件）", artifacts.len())}</div>
+                                    <div class="drawer-actions">
+                                        <button class="btn btn-ghost btn-sm" on:click=move |_| {
+                                            spawn_local(async move { let _ = open_data_subdir("failures").await; });
+                                        }>"打开失败现场目录"</button>
+                                    </div>
+                                    <pre class="drawer-pre">{artifacts.join("\n")}</pre>
+                                </section>
+                            })}
+                            <section class="drawer-section">
+                                <div class="drawer-section-title">"发布日志"</div>
+                                <div class="drawer-actions">
+                                    <button class="btn btn-ghost btn-sm" disabled=move || log_loading.get() on:click={
+                                        let id = t.id.clone();
+                                        move |_| {
+                                            let id = id.clone();
+                                            log_text.set("正在读取日志…".into());
+                                            log_loading.set(true);
+                                            spawn_local(async move {
+                                                let text = match fetch_task_log_tail(&id, Some(200)).await {
+                                                    Ok(t) => t,
+                                                    Err(e) => format!("读取日志失败：{e}"),
+                                                };
+                                                if detail_task.get_untracked().as_deref() == Some(id.as_str()) {
+                                                    log_text.set(text);
+                                                    log_loading.set(false);
+                                                }
+                                            });
+                                        }
+                                    }>{move || if log_loading.get() { "读取中…" } else { "刷新日志" }}</button>
+                                    <button class="btn btn-ghost btn-sm" on:click=move |_| {
+                                        spawn_local(async move { let _ = open_data_subdir("logs").await; });
+                                    }>"打开日志目录"</button>
+                                    {(!log_file.is_empty()).then(|| view! {
+                                        <span class="task-log-path" title=log_file.clone()>{format!("日志：{log_file}")}</span>
+                                    })}
+                                </div>
+                                <pre class="drawer-pre log-viewer">{move || log_text.get()}</pre>
+                            </section>
+                            {(!payload_pretty.is_empty()).then(|| view! {
+                                <section class="drawer-section">
+                                    <div class="drawer-section-title">"发布参数"</div>
+                                    <pre class="drawer-pre">{payload_pretty.clone()}</pre>
+                                </section>
+                            })}
+                            {(!result_pretty.is_empty()).then(|| view! {
+                                <section class="drawer-section">
+                                    <div class="drawer-section-title">"结果数据"</div>
+                                    <pre class="drawer-pre">{result_pretty.clone()}</pre>
+                                </section>
+                            })}
+                        </div>
+                    </aside>
+                </div>
+            }.into_any())
+        }}
     }
 }
 
@@ -4052,31 +5010,42 @@ fn SettingsView() -> impl IntoView {
     let ping_result = RwSignal::new(Option::<Result<Value, String>>::None);
     let ping_running = RwSignal::new(false);
 
-    let toggle_fake = move |ev| {
-        let v = event_target_checked(&ev);
-        ctx.settings.update(|s| s.fake_mode = v);
-    };
-    let toggle_headless = move |ev| {
-        let v = event_target_checked(&ev);
-        ctx.settings.update(|s| s.headless = v);
-    };
-    let on_history_change = move |ev| {
-        let text = event_target_value(&ev);
-        if let Ok(n) = text.trim().parse::<i64>() {
-            ctx.settings.update(|s| s.max_history = n.clamp(10, 500));
-        }
-    };
-    let save = move |_| {
+    let save_now = move || {
         let s = ctx.settings.get_untracked();
         spawn_local(async move {
             match update_settings(&s).await {
                 Ok(updated) => {
                     ctx.settings.set(updated);
-                    show_toast(&ctx, "success", "设置已保存");
                 }
-                Err(e) => show_toast(&ctx, "error", &e),
+                Err(e) => {
+                    show_toast(&ctx, "error", &format!("保存设置失败：{e}"));
+                    if let Ok(original) = fetch_settings().await {
+                        ctx.settings.set(original);
+                    }
+                }
             }
         });
+    };
+    let toggle_fake = move |ev| {
+        let v = event_target_checked(&ev);
+        ctx.settings.update(|s| s.fake_mode = v);
+        save_now();
+    };
+    let toggle_headless = move |ev| {
+        let v = event_target_checked(&ev);
+        ctx.settings.update(|s| s.headless = v);
+        save_now();
+    };
+    let on_history_input = move |ev| {
+        let text = event_target_value(&ev);
+        if let Ok(n) = text.trim().parse::<i64>() {
+            ctx.settings.update(|s| s.max_history = n.clamp(10, 500));
+        }
+    };
+    let on_history_change = move |_| {
+        let current = ctx.settings.get_untracked().max_history.clamp(10, 500);
+        ctx.settings.update(|s| s.max_history = current);
+        save_now();
     };
     let run_ping = move |_| {
         if ping_running.get_untracked() {
@@ -4088,6 +5057,108 @@ fn SettingsView() -> impl IntoView {
             let res = worker_ping().await;
             ping_result.set(Some(res));
             ping_running.set(false);
+        });
+    };
+
+    let maintenance_msg = RwSignal::new(String::new());
+    let cache_msg = RwSignal::new(String::new());
+    let backups = RwSignal::new(Vec::<BackupInfo>::new());
+    let selected_backup = RwSignal::new(String::new());
+    let restore_confirm = RwSignal::new(false);
+    let restoring = RwSignal::new(false);
+    let restore_msg = RwSignal::new(String::new());
+    let load_backups = move || {
+        spawn_local(async move {
+            if let Ok(list) = fetch_backups().await {
+                let current = selected_backup.get_untracked();
+                if current.is_empty() || !list.iter().any(|b| b.path == current) {
+                    selected_backup.set(list.first().map(|b| b.path.clone()).unwrap_or_default());
+                }
+                backups.set(list);
+            }
+        });
+    };
+    load_backups();
+    let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && restore_confirm.get_untracked() && !restoring.get_untracked() {
+            ev.prevent_default();
+            restore_confirm.set(false);
+        }
+    });
+    on_cleanup(move || esc_handle.remove());
+    let open_dir = move |kind: &'static str| {
+        spawn_local(async move {
+            match open_data_subdir(kind).await {
+                Ok(path) => show_toast(&ctx, "info", &format!("已打开 {path}")),
+                Err(e) => show_toast(&ctx, "error", &e),
+            }
+        });
+    };
+    let do_backup = move |_| {
+        spawn_local(async move {
+            match backup_database().await {
+                Ok(path) => {
+                    maintenance_msg.set(format!("最近备份：{path}"));
+                    show_toast(&ctx, "success", "数据库一致性备份完成");
+                    load_backups();
+                }
+                Err(e) => show_toast(&ctx, "error", &e),
+            }
+        });
+    };
+    let do_restore = move |_| {
+        if restoring.get_untracked() {
+            return;
+        }
+        let path = selected_backup.get_untracked();
+        if path.is_empty() {
+            show_toast(&ctx, "error", "请先选择要恢复的备份文件");
+            return;
+        }
+        restoring.set(true);
+        spawn_local(async move {
+            match restore_database(&path).await {
+                Ok(_) => {
+                    restoring.set(false);
+                    restore_confirm.set(false);
+                    restore_msg.set("已从备份恢复并重新加载数据（恢复前的数据已保存为 pre_restore 备份）".to_string());
+                    show_toast(&ctx, "success", "备份恢复成功，数据已重新加载");
+                    if let Ok(s) = fetch_settings().await {
+                        ctx.settings.set(s);
+                    }
+                    if let Ok(list) = fetch_preset_overrides().await {
+                        ctx.preset_overrides.set(list);
+                    }
+                    if let Ok(list) = fetch_accounts().await {
+                        ctx.accounts.set(list);
+                    }
+                    if let Ok(list) = fetch_tasks(100).await {
+                        ctx.tasks.set(list);
+                    }
+                    if let Ok(list) = fetch_history(100).await {
+                        ctx.history.set(list);
+                    }
+                    if let Ok(info) = fetch_app_info().await {
+                        ctx.info.set(Some(info));
+                    }
+                    load_backups();
+                }
+                Err(e) => {
+                    restoring.set(false);
+                    show_toast(&ctx, "error", &e);
+                }
+            }
+        });
+    };
+    let do_cleanup = move |_| {
+        spawn_local(async move {
+            match cleanup_rebuildable_cache().await {
+                Ok(n) => {
+                    cache_msg.set(format!("已清理 {n} 项可重建缓存（封面帧 / 失败现场）"));
+                    show_toast(&ctx, "success", &format!("已清理 {n} 项可重建缓存"));
+                }
+                Err(e) => show_toast(&ctx, "error", &e),
+            }
         });
     };
 
@@ -4132,12 +5203,15 @@ fn SettingsView() -> impl IntoView {
                     <div class="setting-row">
                         <div>
                             <div class="setting-name">"历史保留条数"</div>
-                            <div class="setting-desc">"仅影响界面查询上限（10–500）。"</div>
+                            <div class="setting-desc">"界面查询上限，并在启动/保存设置时自动清理超出该数量的已完成任务（10–500）。"</div>
                         </div>
-                        <input class="input input-sm" type="number" min="10" max="500" prop:value=move || ctx.settings.get().max_history.to_string() on:input=on_history_change />
+                        <input class="input input-sm" type="number" min="10" max="500" prop:value=move || ctx.settings.get().max_history.to_string() on:input=on_history_input on:change=on_history_change />
                     </div>
                     <div class="setting-actions">
-                        <button class="btn btn-primary" on:click=save>"保存设置"</button>
+                        <span class="setting-autosave">
+                            <Icon name="shield"/>
+                            "更改即时生效并自动保存"
+                        </span>
                     </div>
                 </section>
 
@@ -4161,6 +5235,64 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
+                    <div class="card-kicker">"MAINTENANCE"</div>
+                    <div class="card-title">"数据与维护"</div>
+                    <p class="setting-desc">"发布日志与失败现场自动保留最近 200 份；日志目录为 0600 文件，不含 Cookie 明文。清理仅移除可重建的封面帧缓存与失败现场，不影响账号、Cookie、浏览器档案与数据库。"</p>
+                    <div class="maintenance-actions">
+                        <button class="btn btn-ghost btn-sm" on:click=move |_| open_dir("logs")>"打开日志目录"</button>
+                        <button class="btn btn-ghost btn-sm" on:click=move |_| open_dir("failures")>"打开失败现场"</button>
+                        <button class="btn btn-primary btn-sm" on:click=do_backup>"备份数据库"</button>
+                        <button class="btn btn-ghost btn-sm" on:click=move |_| open_dir("backups")>"备份目录"</button>
+                        <button class="btn btn-ghost btn-sm" on:click=do_cleanup>"清理可重建缓存"</button>
+                    </div>
+                    <div class="backup-row">
+                        <select
+                            class="select filter-select backup-select"
+                            prop:value=move || selected_backup.get()
+                            disabled=move || restoring.get() || backups.get().is_empty()
+                            on:change=move |ev| selected_backup.set(event_target_value(&ev))
+                        >
+                            <option value="">"暂无备份"</option>
+                            <For
+                                each=move || backups.get()
+                                key=|b| b.path.clone()
+                                children={|b| view! {
+                                    <option value=b.path.clone()>{format!("{} · {:.1} KB", b.name, b.size_bytes as f64 / 1024.0)}</option>
+                                }}
+                            />
+                        </select>
+                        <button
+                            class="btn btn-ghost btn-sm"
+                            disabled=move || restoring.get() || backups.get().is_empty() || selected_backup.get().is_empty()
+                            on:click=move |_| restore_confirm.set(true)
+                        >"从备份恢复…"</button>
+                    </div>
+                    {move || restore_confirm.get().then(|| view! {
+                        <div class="restore-confirm">
+                            <span>"将覆盖当前数据库为所选备份（恢复前会自动保存 pre_restore 备份；有排队/运行中任务时会被拒绝）。确认恢复？"</span>
+                            <div class="restore-confirm-actions">
+                                <button class="btn btn-ghost btn-sm" disabled=move || restoring.get() on:click=move |_| restore_confirm.set(false)>"取消"</button>
+                                <button class="btn btn-danger btn-sm" disabled=move || restoring.get() on:click=do_restore>
+                                    {move || if restoring.get() { "恢复中…" } else { "确认恢复" }}
+                                </button>
+                            </div>
+                        </div>
+                    })}
+                    {move || {
+                        let msg = restore_msg.get();
+                        (!msg.is_empty()).then(|| view! { <div class="maintenance-note">{msg}</div> })
+                    }}
+                    {move || {
+                        let msg = maintenance_msg.get();
+                        (!msg.is_empty()).then(|| view! { <div class="maintenance-note">{msg}</div> })
+                    }}
+                    {move || {
+                        let msg = cache_msg.get();
+                        (!msg.is_empty()).then(|| view! { <div class="maintenance-note">{msg}</div> })
+                    }}
+                </section>
+
+                <section class="card">
                     <div class="card-kicker">"SYSTEM"</div>
                     <div class="card-title">"本机信息"</div>
                     <div class="kv"><span>"数据目录"</span><code>{move || info_field(ctx, &["dataDir"])}</code></div>
@@ -4174,9 +5306,9 @@ fn SettingsView() -> impl IntoView {
                 <section class="card">
                     <div class="card-kicker">"INTEGRATION"</div>
                     <div class="card-title">"MCP 接入（Claude Desktop / Codex / OpenCode）"</div>
-                    <p class="setting-desc">"在支持 stdio 的 MCP 客户端配置下面这段即可获得 8 个工具：platform_list、account_list、account_check、video_publish、task_list、task_get、task_cancel、publish_history。"</p>
+                    <p class="setting-desc">"在支持 stdio 的 MCP 客户端配置下面这段即可获得 9 个工具：platform_list、account_list、account_check、video_publish、task_list、task_get、task_refresh_status、task_cancel、publish_history。"</p>
                     <pre class="code-block">{mcp_snippet}</pre>
-                    <div class="setting-desc">"提示：登录扫码仍在桌面端「账号管理」完成；MCP 负责账号查询、发布任务与状态跟踪。"</div>
+                    <div class="setting-desc">"提示：登录扫码仍在桌面端「账号矩阵」完成；MCP 负责账号查询、发布任务、平台状态回查与历史跟踪。"</div>
                 </section>
 
                 <section class="card">

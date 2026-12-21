@@ -32,6 +32,61 @@ _MANAGE_URLS = {
 
 _CAPTURE = {"armed": False, "platform": "", "title": "", "result": None}
 
+
+class LoginRequiredError(RuntimeError):
+    """平台页面跳转到登录/扫码页，说明账号登录态已失效。"""
+
+
+_LOGIN_PROMPT_JS = r"""
+(args) => {
+  const selectors = (args && args.selectors) || [];
+  function visible(el) {
+    if (!el) return false;
+    try {
+      if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    } catch (e) {}
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  for (const sel of selectors) {
+    try {
+      for (const el of document.querySelectorAll(sel)) {
+        if (visible(el)) return true;
+      }
+    } catch (e) {}
+  }
+  return false;
+}
+"""
+
+_LOGIN_SELECTORS = {
+    "douyin": ["#douyin_login_comp_scan_title", "#douyin_login_comp_mobile_title"],
+    "kuaishou": ["main#login-form", "a.login", ".platform-switch-tips"],
+    "tencent": [
+        ".login-qrcode-wrap",
+        ".qrcode-wrap",
+        "img.qrcode",
+        ".login-view",
+        "iframe[src*='open.weixin.qq.com/connect/qrconnect']",
+        "iframe[src*='qrconnect']",
+    ],
+}
+
+
+async def _page_requires_login(page: Any, platform: str, url: str | None = None) -> bool:
+    current = str(url if url is not None else (getattr(page, "url", "") or "")).lower()
+    if any(token in current for token in ("/login", "login.html", "passport", "/newlogin", "/signin")):
+        return True
+    selectors = _LOGIN_SELECTORS.get(platform) or []
+    if not selectors:
+        return False
+    try:
+        return bool(await page.evaluate(_LOGIN_PROMPT_JS, {"selectors": selectors}))
+    except Exception:  # noqa: BLE001
+        return False
+
 _STATUS_JS = r"""
 (args) => {
   const title = (args && args.title) || "";
@@ -197,7 +252,9 @@ async def _scan_page(page: Any, title: str, platform: str) -> dict[str, Any] | N
         return None
     if not isinstance(res, dict) or not res.get("state"):
         return None
-    if platform == "weibo" and res.get("source") not in ("title", "weibo_success"):
+    # 只采信按标题定位到目标作品卡片的状态（或微博发布成功弹层），不做整页可见状态兜底，
+    # 避免把列表中其他作品的“已发布/未通过”错误回显到当前任务。
+    if res.get("source") not in ("title", "weibo_success"):
         return None
     return _build_info(res, platform)
 
@@ -326,12 +383,13 @@ async def check_publish_status(
             page = await context.new_page()
             await page.goto(url, wait_until="domcontentloaded", timeout=60000)
             await page.wait_for_timeout(3500)
-            current = (page.url or "").lower()
-            if "login" in current or "passport" in current:
-                return None
+            if await _page_requires_login(page, platform, page.url or ""):
+                raise LoginRequiredError("登录态已失效，请重新扫码登录该账号")
             info = await _scan_page(page, title, platform)
             if info is None:
                 await page.wait_for_timeout(2500)
+                if await _page_requires_login(page, platform, page.url or ""):
+                    raise LoginRequiredError("登录态已失效，请重新扫码登录该账号")
                 info = await _scan_page(page, title, platform)
             if info is None:
                 return None
@@ -349,9 +407,11 @@ async def check_publish_status(
 
 
 __all__ = [
+    "LoginRequiredError",
     "begin_capture",
     "arm",
     "finish_capture",
     "draft_info",
     "check_publish_status",
+    "_page_requires_login",
 ]

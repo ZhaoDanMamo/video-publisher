@@ -5,6 +5,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 source scripts/env.sh
 
+echo "==> 静态门禁：cargo clippy + ruff"
+cargo clippy -p video-publisher --lib --bins -- -D warnings
+"$ROOT/.venv/bin/ruff" check worker scripts
+
 echo "==> cargo test (Rust 单元测试 + Core 演练端到端)"
 if [ "${1:-}" = "--with-e2e" ]; then
   cargo test -p video-publisher --lib -- --include-ignored

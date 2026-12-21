@@ -38,7 +38,7 @@
 | `shootDate` / `shootRegion` | 视频号 | 拍摄日期 `YYYY-MM-DD` / 拍摄地点数组 `[国家, 省, 市]`（仅视频标注=内容为自行拍摄时） |
 | `extraStatement` | 微博 | 可选补充声明 |
 
-`publish` 请求的 `title` 为选填（可为空字符串）；`worker/declaration_patches.py` 的 `allow_empty_title_on` 放宽上游四平台非空标题校验，空标题时不会写入占位文案。`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。真实模式 `publish` 的 `result.data.publishStatus` 还会回显平台状态：`{state, label, source, raw, checkedAt}`，`state` 取值 `published`（已发布）/ `reviewing`（审核中/处理中）/ `submitted`（已提交待确认）/ `failed`（平台未通过）/ `draft`（视频号草稿已保存）。`status` 请求携带 `platform`、`accountId`、`accountName`、`title`、`headless`，用于对已完成任务回查平台作品状态（微博暂不支持自动回查），结果同样在 `result.data.publishStatus` 中返回。
+`publish` 请求的 `title` 为选填（可为空字符串）；`worker/declaration_patches.py` 的 `allow_empty_title_on` 放宽上游四平台非空标题校验，空标题时不会写入占位文案。`publish` 的 `result.data.declaration` 会回显本次生效的声明字段（演练模式直接回显请求值，真实模式回显实际提交值）。Rust 侧发布并发默认 2（不同账号可并行，同账号 profile 锁串行）；临时错误 `NETWORK/TIMEOUT/HEARTBEAT_TIMEOUT/WORKER_EXITED/WORKER_START_FAILED` 自动重试默认最多 2 次。`publish` 请求可携带 `requestId`（最多 80 位字母数字/-/_/.）用于幂等去重；`publish` 任务由 Rust 以 `content_hash` 做 24 小时重复内容保护（`PublishRequest.allow_duplicate` / MCP `allow_duplicate` 可强制放行）。真实模式 `publish` 的 `result.data.publishStatus` 还会回显平台状态：`{state, label, source, raw, checkedAt}`，`state` 取值 `published`（已发布）/ `reviewing`（审核中/处理中）/ `submitted`（已提交待确认）/ `failed`（平台未通过）/ `draft`（视频号草稿已保存）；Rust 落库时补充 `checks` 与 `history`。`status` 请求携带 `platform`、`accountId`、`accountName`、`title`、`headless`（标题必须非空），用于对已完成任务回查平台作品状态（微博暂不支持自动回查），结果同样在 `result.data.publishStatus` 中返回。
 
 真实模式下登录/检测/发布/回查请求会携带 `accountId`，worker 据此使用 `<数据目录>/browser_profiles/<platform>_<accountId>` 作为该账号的持久化 Chromium 档案目录（Cookie 文件作为种子补齐缺失登录态）。
 
@@ -49,9 +49,10 @@
 | `status` | `message` | 阶段提示 |
 | `qr` | `pngBase64`, `message?` | 登录二维码（纯 base64，不含 data URL 前缀） |
 | `progress` | `progress` (0-100，可为小数), `message?` | 发布进度；worker 通过 `progress.py` 定时小步推进并映射上游日志阶段（受当前阶段上限约束），避免长时间不动后大段跳变 |
+| `heartbeat` | `ts` | worker 每 5 秒心跳；Rust 120 秒（`VIDEO_PUBLISHER_HEARTBEAT_TIMEOUT_SECS` 可调）未收到任何事件即终止进程组 |
 | `sms_required` | `input` (固定 `sms_code`), `message` | 平台要求短信验证码；Rust 将该任务标记为 `awaitingInput = "sms_code"`，桌面端弹出输入框 |
 | `sms_submitted` | `message` | worker 已读取并提交用户输入的验证码，Rust 清除等待状态 |
-| `result` | `ok` (bool), `message`, `data?` | 最终结果，必须最后输出且只输出一次 |
+| `result` | `ok` (bool), `message`, `data?`, `code?` | 最终结果，必须最后输出且只输出一次；失败时 `data.errorCode` 为结构化错误码（LOGIN_REQUIRED / TIMEOUT / SMS_REQUIRED / RISK_CONTROL / FILE_ERROR / NETWORK / PLATFORM_UI 等），`data.failureArtifacts` 为失败现场截图/文本路径 |
 
 ### 抖音短信验证码输入
 
@@ -61,9 +62,9 @@
 
 ### 平台发布状态回显
 
-- 真实发布时 `publish_status.py` 注册浏览器上下文关闭前钩子：在提交成功、关闭浏览器前扫描当前管理页/发布结果页的可见状态文本（优先按作品标题定位到对应卡片），并在 `result.data.publishStatus` 中返回 `published` / `reviewing` / `submitted` / `failed` / `draft`。
-- Rust 不改变任务状态（仍为 `success` 表示提交动作完成），但前端任务中心会根据 `result.publishStatus.state` 显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标；任务消息也使用对应文案。
-- 已完成任务可调用 `status` 回查：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；微博暂不支持自动回查，返回错误提示到平台后台查看。
+- 真实发布时 `publish_status.py` 注册浏览器上下文关闭前钩子：在提交成功、关闭浏览器前扫描当前管理页/发布结果页的可见状态文本（**只采信按作品标题定位到对应卡片的状态，或微博成功弹层**；匹配不到则返回默认 `submitted`，不做整页可见兜底，避免误报其他作品状态），并在 `result.data.publishStatus` 中返回 `published` / `reviewing` / `submitted` / `failed` / `draft`。
+- Rust 不改变任务状态（仍为 `success` 表示提交动作完成），但前端任务中心会根据 `result.publishStatus` 显示「已发布 / 审核中 / 已提交 / 平台未通过 / 草稿已保存」徽标、最近检查时间、平台原文与状态变更时间线；任务消息也使用对应文案。发布任务 stderr 写入 `<数据目录>/logs/task_<taskId>.log`（0600），结果 JSON 附 `logFile`。
+- 已完成任务可调用 `status` 回查（桌面端自动按 1/3/5/10 分钟退避回查，也可手动/通过 MCP `task_refresh_status`）：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；页面跳转登录页或出现可见登录提示时返回 `{loginRequired:true}`，Rust 将账号标记为 `invalid` 并提示重新扫码；微博暂不支持自动回查，返回错误提示到平台后台查看。
 - 桌面端账号矩阵不经过 worker 登录：由 Tauri 后端 `src-tauri/src/embedded.rs` 在应用内创建真实子 WKWebView 加载平台官方登录/管理页；登录成功后由 Rust 将 WKWebView 的 Cookie 与 localStorage 整理成 Playwright `storage_state` 格式（`{cookies:[{name,value,domain,path,expires,httpOnly,secure,sameSite}], origins:[{origin,localStorage:[{name,value}]}]}`）加密写入数据库，并在 worker 运行时解密为 `cookies/{platform}_{alias}.json` 种子；域 Cookie 保留 `.douyin.com` 这类前导点。
 - worker `login` 请求（`account_login_start` 备用接口 / CLI）仍保留：按设置里的 `headless` 运行，在平台真实登录页提取二维码并通过 `qr` 事件推送；生成的同一 storage_state 格式 Cookie 文件由 Rust 加密入库。
 - `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,coverUrl,workType,status,statusState}]`，`coverUrl` 从平台列表 JSON 自动提取）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。

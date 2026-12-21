@@ -195,6 +195,9 @@ async def test_publish_status_scan(tmp: Path) -> None:
         info = await publish_status._scan_page(page, "生日原创", "douyin")
         assert info and info["state"] == "reviewing" and info["source"] == "title", info
         assert "审核中" in info["raw"], info
+        # 标题匹配不到时不得把其他作品的“已发布”状态误当成当前作品
+        assert await publish_status._scan_page(page, "不存在的标题", "douyin") is None
+        assert await publish_status._scan_page(page, "", "douyin") is None
 
         html_published = html_review.replace("审核中", "已发布")
         await page.unroute("https://example.test/works")
@@ -209,6 +212,30 @@ async def test_publish_status_scan(tmp: Path) -> None:
         await page.goto("https://example.test/works", wait_until="domcontentloaded")
         info2 = await publish_status._scan_page(page, "生日原创", "douyin")
         assert info2 and info2["state"] == "published", info2
+
+        # 登录态失效检测（URL 跳转 / 页面可见登录提示）
+        assert await publish_status._page_requires_login(
+            page, "douyin", "https://creator.douyin.com/creator-micro/content/manage"
+        ) is False
+        assert await publish_status._page_requires_login(
+            page, "douyin", "https://www.douyin.com/passport/login"
+        ) is True
+        login_page = await context.new_page()
+        await login_page.set_content(
+            "<div id='douyin_login_comp_scan_title' style='display:block;width:120px;height:40px'>扫码</div>"
+        )
+        assert await publish_status._page_requires_login(
+            login_page, "douyin", "https://creator.douyin.com/creator-micro/content/manage"
+        ) is True
+        await login_page.close()
+
+        # 失败现场采集：截图 + 页面可见文本摘要
+        browser_profiles.set_active_context(context)
+        artifacts = await browser_profiles.capture_failure_artifacts(tmp / "failures", "douyin", "publish")
+        browser_profiles.clear_active_context()
+        assert any(a.endswith(".png") for a in artifacts), artifacts
+        assert any(a.endswith(".txt") for a in artifacts), artifacts
+        assert all(Path(a).is_file() for a in artifacts), artifacts
 
         await browser.close()
     print("publish status scan + progress tracker smoke -> OK")

@@ -18,6 +18,7 @@ if [ ! -x "$CARGO_HOME/bin/rustc" ]; then
 fi
 export PATH="$ROOT/.toolchain/cargo/bin:$PATH"
 rustc --version
+rustup component add clippy >/dev/null
 rustup target add wasm32-unknown-unknown >/dev/null
 
 echo "==> [2/8] uv + Python 3.12（项目内 .toolchain/python 与 .venv）"
@@ -77,7 +78,7 @@ PY
 echo "    upstream commit: $(git -C "$UPSTREAM" rev-parse HEAD)"
 
 echo "==> [6/8] Python 依赖 + patchright Chromium（项目内 .venv 与 .toolchain/browsers）"
-uv pip install --python "$ROOT/.venv/bin/python" -e "$UPSTREAM"
+uv pip install --python "$ROOT/.venv/bin/python" -e "$UPSTREAM" ruff
 if ! find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 1 -type d -name 'chromium-*' 2>/dev/null | grep -q .; then
   "$ROOT/.venv/bin/patchright" install chromium
 fi
