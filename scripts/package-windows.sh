@@ -54,6 +54,7 @@ if [ "$DO_BUILD" -eq 1 ] || [ ! -f "$EXE" ]; then
     -v "$ROOT":/work -w /work \
     -e CARGO_HOME=/work/.cache/win-cargo-home \
     -e CARGO_TARGET_DIR=/work/.cache/win-target \
+    -e CARGO_BUILD_JOBS=1 \
     rust:latest bash -c '
       set -euo pipefail
       export DEBIAN_FRONTEND=noninteractive
@@ -214,7 +215,9 @@ if [ "$DO_ZIP" -eq 1 ]; then
   echo "==> 压缩 $ZIP"
   rm -f "$ZIP"
   (cd "$OUT_ROOT" && zip -q -r -6 "$ZIP" VideoPublisher)
-  (cd "$ROOT/release" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+  HASH_CMD="shasum -a 256"
+  command -v shasum >/dev/null 2>&1 || HASH_CMD="sha256sum"
+  (cd "$ROOT/release" && $HASH_CMD "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
   ls -lh "$ZIP" "$ZIP.sha256"
   cat "$ZIP.sha256"
 fi
@@ -224,6 +227,8 @@ if [ "$DO_INSTALLER" -eq 1 ]; then
   "$ROOT/.venv/bin/python" "$ROOT/scripts/make-installer-assets.py" "$OUT_ROOT" "$ROOT/app-icon.png"
   cp "$ROOT/src-tauri/icons/icon.ico" "$OUT_ROOT/installer-icon.ico"
   docker run --rm --platform linux/amd64 \
+    -e HOST_UID="$(id -u)" \
+    -e HOST_GID="$(id -g)" \
     -v "$OUT_ROOT":/pkg \
     -v "$ROOT/scripts":/scripts:ro \
     debian:bookworm-slim bash -c '
@@ -235,10 +240,13 @@ if [ "$DO_INSTALLER" -eq 1 ]; then
       cp /scripts/windows-installer.nsi ./windows-installer.nsi
       rm -f VideoPublisher-windows-x64-setup.exe
       makensis -V2 windows-installer.nsi
+      chown "${HOST_UID}:${HOST_GID}" VideoPublisher-windows-x64-setup.exe
     '
   SETUP="$ROOT/release/VideoPublisher-windows-x64-setup.exe"
   mv -f "$OUT_ROOT/VideoPublisher-windows-x64-setup.exe" "$SETUP"
-  (cd "$ROOT/release" && shasum -a 256 "$(basename "$SETUP")" > "$(basename "$SETUP").sha256")
+  HASH_CMD="shasum -a 256"
+  command -v shasum >/dev/null 2>&1 || HASH_CMD="sha256sum"
+  (cd "$ROOT/release" && $HASH_CMD "$(basename "$SETUP")" > "$(basename "$SETUP").sha256")
   ls -lh "$SETUP" "$SETUP.sha256"
   cat "$SETUP.sha256"
 fi

@@ -1,0 +1,106 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (wasm + host)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install trunk 0.22.2
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fSL --retry 3 -o /tmp/trunk.tar.gz \
+            https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf /tmp/trunk.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/trunk"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/trunk" --version
+
+      - name: Clone pinned upstream social-auto-upload
+        run: |
+          set -euo pipefail
+          UPSTREAM=worker/upstream/social-auto-upload
+          PINNED="$(tr -d '[:space:]' < worker/upstream/UPSTREAM_COMMIT)"
+          rm -rf "$UPSTREAM"
+          mkdir -p "$UPSTREAM"
+          git -C "$UPSTREAM" init -q
+          git -C "$UPSTREAM" remote add origin https://github.com/dreammis/social-auto-upload.git
+          git -C "$UPSTREAM" fetch --depth 1 origin "$PINNED"
+          git -C "$UPSTREAM" checkout -q FETCH_HEAD
+          cat > "$UPSTREAM/conf.py" <<'PY'
+          from pathlib import Path
+          BASE_DIR = Path(__file__).parent.resolve()
+          XHS_SERVER = "http://127.0.0.1:11901"
+          LOCAL_CHROME_PATH = ""
+          LOCAL_CHROME_HEADLESS = True
+          DEBUG_MODE = False
+          YT_PROXY = None
+          BROWSER_LAUNCH_ARGS = []
+          PY
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build frontend (WASM)
+        run: |
+          cd frontend
+          trunk build --release
+
+      - name: Prepare helper venv for installer artwork
+        run: |
+          set -euo pipefail
+          uv venv .venv
+          uv pip install --python .venv/bin/python opencv-python-headless numpy
+
+      - name: Build Windows x64 portable zip + NSIS installer
+        run: bash scripts/package-windows.sh --build --installer
+
+      - name: Create GitHub Release and upload Windows artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 融媒发布台 ${{ github.ref_name }}
+          body: |
+            ## 融媒发布台 ${{ github.ref_name }}
+
+            首个公开测试版本，包含 Windows x64 安装包与免安装便携版。
+
+            ### 下载
+            - **推荐**：`VideoPublisher-windows-x64-setup.exe`（NSIS 中文安装向导，支持桌面/开始菜单快捷方式与安装后立即启动）
+            - 免安装：`VideoPublisher-windows-x64.zip`（解压后运行 `VideoPublisher/video-publisher.exe`）
+            - `.sha256` 为对应文件校验值
+
+            ### 内置运行时
+            - Windows Python 3.12.16 可重定位运行时
+            - patchright / opencv-python / numpy / loguru 等 win_amd64 依赖
+            - Worker 源码与固定 commit 的 social-auto-upload
+            - Windows Chromium 1208（Chrome for Testing 145.0.7632.6）+ headless shell
+
+            ### 说明
+            - 适用于 Windows 10/11 x64；通常自带 WebView2 Runtime
+            - 安装包未做代码签名，SmartScreen 提示时选择“更多信息 → 仍要运行”
+            - 首次可运行 `video-publisher.exe --self-check` 自检
+            - 用户数据保存在 `%APPDATA%\com.videopublisher.app`
+          files: |
+            release/VideoPublisher-windows-x64-setup.exe
+            release/VideoPublisher-windows-x64-setup.exe.sha256
+            release/VideoPublisher-windows-x64.zip
+            release/VideoPublisher-windows-x64.zip.sha256
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
