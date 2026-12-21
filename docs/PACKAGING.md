@@ -131,7 +131,7 @@ Tauri 2 + WebKitGTK 可构建，但当前声明只支持 macOS/Windows；`embedd
 ## 4. 推荐的分阶段实施顺序
 
 1. **阶段 0（已完成/当前）**：`scripts/clean.sh` 清理构建缓存；开发期 `.cache` 不再累积 44 个历史构建目录；发布文档固定资源布局。
-2. **阶段 1（macOS 自包含）**：
+2. **阶段 1（macOS 自包含，已落地）**：`scripts/package-runtime.sh`（默认内置 Chromium，`--no-browser` 可生成轻量包）与 `scripts/build.sh --self-contained` 生成 `release/VideoPublisher.app`（约 875MB），`VideoPublisher.app/Contents/MacOS/video-publisher --self-check` 可验证 bundled=true、projectRoot=null 与 bundled worker fake/real ping；下列签名/公证与首次下载器仍可按发布需要继续扩展。原始规划：
    - 增加 `scripts/package-runtime.sh`：用 `uv`/standalone Python 生成 `runtime/python` + `runtime/site-packages`，复制 worker 源码（不含 `.git`），生成轻量 `.app`/`.dmg`；
    - 扩展 `WorkerConfig::discover` 的 `Resources` 路径查找与数据/缓存目录（Application Support / Caches）；
    - 首次运行 Chromium 下载器（校验版本+sha256，写入 Caches），提供环境变量/设置项指定离线浏览器包；
