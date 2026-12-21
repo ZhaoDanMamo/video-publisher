@@ -34,6 +34,20 @@ pub fn default_data_dir() -> PathBuf {
             return root.join(".cache/dev-data");
         }
     }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            if !appdata.is_empty() {
+                return PathBuf::from(appdata).join("com.videopublisher.app");
+            }
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile)
+                    .join("AppData/Roaming/com.videopublisher.app");
+            }
+        }
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));

@@ -24,7 +24,7 @@ chrono = { version = "0.4", features = ["serde"] }
 aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.8"
-keyring = { version = "3", default-features = false, features = ["apple-native"] }
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 rmcp = { version = "3.16", features = ["server", "transport-io", "macros", "schemars"] }
 schemars = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }

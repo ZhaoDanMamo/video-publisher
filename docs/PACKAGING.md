@@ -136,10 +136,10 @@ Tauri 2 + WebKitGTK 可构建，但当前声明只支持 macOS/Windows；`embedd
    - 扩展 `WorkerConfig::discover` 的 `Resources` 路径查找与数据/缓存目录（Application Support / Caches）；
    - 首次运行 Chromium 下载器（校验版本+sha256，写入 Caches），提供环境变量/设置项指定离线浏览器包；
    - 验证从 `/Applications` 启动、删除开发目录后仍可运行、MCP `--mcp` 自包含调用。
-3. **阶段 2（Windows 移植）**：
-   - 先完成 `worker.rs` Job Object + Python 路径、`crypto.rs` Windows keyring、`embedded.rs` WebView2 CookieManager；
-   - 在 `windows-latest` CI 跑通 `cargo test`、worker 冒烟、`tauri build`，产出 `.msi`/NSIS；
-   - 在 Windows 实机验证 WebView2 内嵌平台页与 Cookie 同步。
+3. **阶段 2（Windows 移植，已产出交叉打包产物）**：
+   - 已落地：`scripts/package-windows.sh` 使用 Docker `cargo-xwin`（`rust:latest`，`--platform linux/amd64`，单并发防 OOM）交叉编译 release `video-publisher.exe`；从 python-build-standalone 下载 Windows Python 3.12.16、`uv pip install --python-platform x86_64-pc-windows-msvc` 解析 win_amd64 wheels、Playwright CFT Chrome 145.0.7632.6（chromium-1208 + headless shell）并组装 `resources/{worker,runtime,browser}`；`release/VideoPublisher-windows-x64.zip`（402MB）与 Docker+NSIS 生成的 `release/VideoPublisher-windows-x64-setup.exe`（269MB，NSIS MUI2 中文向导：自定义品牌图标/头图/欢迎图、组件页桌面与开始菜单快捷方式勾选、完成页立即启动勾选）均已产出。
+   - 代码适配：`worker.rs` 增加 `CREATE_NO_WINDOW`、`terminate_process_group` 使用 `taskkill /PID /T /F`；`crypto.rs` 的 `keyring` 启用 `windows-native`（失败回退文件主密钥）；`default_data_dir` 使用 `%APPDATA%\com.videopublisher.app`；`WorkerConfig` 识别 `resources/{worker,runtime/python,browser}` 并注入 `PYTHONPATH`。
+   - 待在真实 Windows 机器验证：zip/安装器运行、`--self-check`、WebView2 Runtime 检测、内嵌浏览器登录态（当前非 macOS 仍走 Tauri Cookie 回退，完整 WebView2 CookieManager 可继续实现）、发布与状态回查实机回归、卸载。
 4. **阶段 3（发布工程）**：代码签名/公证、自动更新、崩溃日志；默认产出「离线完整包」（Python runtime + worker + Chromium 压缩包全部装入客户端私有目录，安装即用），同时保留轻量安装包（首次按需下载 Chromium 到客户端私有缓存）供可选分发。
 
 ## 5. 磁盘控制规范

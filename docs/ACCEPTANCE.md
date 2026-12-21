@@ -44,6 +44,9 @@
   - 最小窗口 1120×720 布局无横向溢出：平台设置单列展开、Dock 待处理 chips 自动换行；视频分析期间禁用「更换视频」按钮；未勾选任何平台时发布按钮禁用并显示「请先选择发布平台」；话题输入支持 Enter 添加，定时提供「1 小时后 / 今晚 20:00 / 明天 10:00 / 清空」快捷项（20:00 已过时顺延到明晚）。
 - [x] 无 Go / Vue / Node / Electron / Flask / CloakBrowser 依赖；作品类型/声明自动化参考 QianFan-Sync 的交互流程与选择器（Apache-2.0），已在 `NOTICE` 归属。
 
+- [x] Windows x64 交叉打包（离线可验证部分）：`scripts/package-windows.sh` 产出 `release/VideoPublisher-windows-x64.zip`（402MB，解压约 1.0GB：`video-publisher.exe` PE32+ x86-64 release、Windows Python 3.12.16、win_amd64 site-packages、Worker/upstream、Chromium 1208 + headless shell）与 `release/VideoPublisher-windows-x64-setup.exe`（269MB NSIS 安装包）；校验 exe/installer PE 架构、worker 源码哈希一致、无 editable `.pth`/`.git`、zip/setup 均有 `.sha256`。
+- [ ] Windows 实机验证：Windows 10/11 x64 运行便携版或安装包，执行 `video-publisher.exe --self-check`、验证 WebView2 Runtime、内嵌浏览器登录态 Cookie、真实发布/状态回查、安装/卸载。
+
 ## B. 真实账号实发验收（待测试账号）
 
 > 已先完成无账号的真实模式登录页冒烟（worker 备用链路）：四平台均能打开登录页并产出二维码（base64 长度：抖音 2900、快手 688、微博 4496、视频号 60944）；内嵌浏览器已实测加载四平台真实页面并完成已有抖音账号的 Cookie 注入/回写。以下带账号的真实扫码、发布等流程仍待验收。

@@ -205,6 +205,12 @@ impl WorkerConfig {
                 });
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // 隐藏 Windows 子进程控制台窗口（CREATE_NO_WINDOW）
+            cmd.creation_flags(0x0800_0000);
+        }
         cmd
     }
 
@@ -228,6 +234,11 @@ impl WorkerConfig {
                     Ok(())
                 });
             }
+        }
+        #[cfg(windows)]
+        {
+            // 隐藏 Windows 子进程控制台窗口（CREATE_NO_WINDOW）
+            cmd.creation_flags(0x0800_0000);
         }
         cmd
     }
@@ -257,6 +268,16 @@ fn env_path(key: &str) -> Option<PathBuf> {
 
 fn cache_browser_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if !local.is_empty() {
+            dirs.push(
+                PathBuf::from(local)
+                    .join("com.videopublisher.app")
+                    .join("browsers"),
+            );
+        }
+    }
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
         dirs.push(home.join("Library/Caches/com.videopublisher.app/browsers"));
@@ -298,7 +319,14 @@ pub fn terminate_process_group(pid: u32) {
         std::thread::sleep(std::time::Duration::from_millis(150));
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Windows 兼容层：taskkill /T 递归结束 worker 及其 Chromium 子进程。
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
     }

@@ -348,7 +348,13 @@ printf '{"platform":"douyin","accountName":"demo"}' | python worker/worker.py lo
 - **自包含 macOS 应用**：`scripts/package-runtime.sh`（或 `scripts/build.sh --self-contained`）生成 `release/VideoPublisher.app`，把 Python 3.12 runtime、site-packages、Worker/上游源码与 patchright Chromium 全部放入 `Contents/Resources/{runtime,worker,browser}`，排除 `.git` / 缓存 / editable `.pth`；脚本使用 `env -i` 隔离环境执行 bundled Python 导入检查及 fake/real `ping` 自检。
 - **运行时发现**：`WorkerConfig::discover` 优先识别可执行文件旁 `Resources/{worker,runtime,browser}`，自动注入 `PYTHONPATH` 与 `PLAYWRIGHT_BROWSERS_PATH`；自包含 bundle 默认数据目录切换到标准 `Application Support`。
 - **未签名说明**：当前未做 Apple Developer ID 签名与公证，仅在本地以 ad-hoc/未签名方式运行；对外分发需按 [`docs/PACKAGING.md`](docs/PACKAGING.md) 完成签名、公证与嵌套二进制处理。
-- **Windows 与体积规划**：Windows 安装目录布局、WebView2 / Job Object / Windows 凭证库适配与离线完整包/轻量包策略见 [`docs/PACKAGING.md`](docs/PACKAGING.md)（尚未实现）。
+- **Windows x64 打包（已产出交叉构建产物）**：`scripts/package-windows.sh` 通过 Docker `cargo-xwin` 交叉编译 release `video-publisher.exe`，并打包 Windows Python 3.12.16 运行时、win_amd64 wheels、Worker/upstream、Windows Chromium 1208 + headless shell；支持生成便携 zip 与 NSIS 安装包：
+  - `release/VideoPublisher-windows-x64.zip`（约 402 MB，解压运行 `VideoPublisher/video-publisher.exe`）
+  - `release/VideoPublisher-windows-x64-setup.exe`（约 269 MB，NSIS Modern UI 2 中文安装向导：欢迎页/组件选择/安装目录/进度/完成页；组件页可勾选「创建桌面快捷方式」「创建开始菜单快捷方式」（默认勾选），完成页可勾选「立即启动 融媒发布台」；安装到 `%LOCALAPPDATA%\Programs\VideoPublisher`，带卸载器，卸载保留 `%APPDATA%` 用户数据）
+  - 同名 `.sha256` 校验文件
+  - 用法：`scripts/package-windows.sh --build`；额外生成安装包：`scripts/package-windows.sh --installer --no-zip`
+  - 适配：`WorkerConfig` 识别 `exe/resources/{worker,runtime/python,browser}`，数据目录使用 `%APPDATA%\com.videopublisher.app`，子进程 `CREATE_NO_WINDOW`，取消/超时用 `taskkill /PID /T /F` 回收进程树，`keyring` 启用 `windows-native` 并保留文件主密钥兜底。
+  - 说明：已在 macOS 完成交叉编译与包内容/哈希校验；Windows 10/11 实机运行、WebView2 内嵌登录态与真实发布仍需 Windows 机器验收（详见 [`docs/PACKAGING.md`](docs/PACKAGING.md) 与 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)）。
 
 ## 项目文档
 

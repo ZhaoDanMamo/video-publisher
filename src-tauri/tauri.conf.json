@@ -31,7 +31,7 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "icon": ["icons/icon.icns"],
+    "icon": ["icons/icon.icns", "icons/icon.ico"],
     "macOS": {
       "minimumSystemVersion": "11.0"
     }
