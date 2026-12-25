@@ -56,10 +56,11 @@ impl Core {
                 eprintln!("[core] pruned {n} old finished task(s) beyond max_history={max_history}");
             }
         }
+        // 默认与四平台数量一致：一次多平台发布的平台子任务可同时开始（单账号仍由 profile 锁串行）。
         let concurrency = std::env::var("VIDEO_PUBLISHER_PUBLISH_CONCURRENCY")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(2)
+            .unwrap_or(4)
             .clamp(1, 4);
         let master_key = crypto::load_or_create_master_key(&data_dir)?;
         let worker = WorkerConfig::discover();
@@ -794,6 +795,28 @@ impl Core {
         Ok(parsed)
     }
 
+    /// 仅允许 mp4 / mov 视频文件（按扩展名，忽略大小写）。
+    pub fn video_format_supported(path: &str) -> bool {
+        Path::new(path.trim())
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov"))
+            .unwrap_or(false)
+    }
+
+    fn ensure_supported_video(path: &str) -> AppResult<()> {
+        if Self::video_format_supported(path) {
+            return Ok(());
+        }
+        let name = Path::new(path.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path);
+        Err(AppError::Msg(format!(
+            "仅支持 mp4 / mov 格式的视频文件，不支持「{name}」，请重新选择"
+        )))
+    }
+
     /// 分析本地视频：返回时长/分辨率/帧率与若干候选封面帧（含 3:4 / 4:3 裁剪文件与缩略图）。
     pub fn analyze_video(&self, video_path: &str) -> AppResult<VideoAnalysis> {
         let video_path = video_path.trim();
@@ -801,6 +824,7 @@ impl Core {
         if !video.is_file() {
             return Err(AppError::Msg(format!("视频文件不存在：{video_path}")));
         }
+        Self::ensure_supported_video(video_path)?;
         let key = Self::video_cache_key(video);
         let out_dir = self.data_dir.join("derived_covers").join(format!("v_{key}"));
         let value = self.run_video_frames_script(video, &out_dir, "frame", 6, true)?;
@@ -837,6 +861,7 @@ impl Core {
         if !video.is_file() {
             return Err(AppError::Msg(format!("视频文件不存在：{video_path}")));
         }
+        Self::ensure_supported_video(video_path)?;
         let key = Self::video_cache_key(video);
         let out_dir = self.data_dir.join("derived_covers").join(format!("v_{key}"));
         let value = self.run_video_frames_script(video, &out_dir, "frame", 1, false)?;
@@ -866,6 +891,7 @@ impl Core {
         if video.is_empty() {
             return Err(AppError::Msg("请选择要发布的视频文件".into()));
         }
+        Self::ensure_supported_video(&video)?;
         if !settings.fake_mode {
             let meta = std::fs::metadata(&video)
                 .map_err(|_| AppError::Msg(format!("视频文件不存在或无法读取：{video}")))?;
@@ -873,13 +899,14 @@ impl Core {
                 return Err(AppError::Msg(format!("视频文件为空：{video}")));
             }
         }
-        let batch_id = req
+        // 一次发布提交 = 一个发布任务：同一批次的各平台子任务共享 batch_id。
+        let requested_batch = req
             .request_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
-        if let Some(id) = &batch_id {
+        if let Some(id) = &requested_batch {
             if id.len() > 80
                 || !id
                     .chars()
@@ -901,9 +928,13 @@ impl Core {
                 }
                 return Ok(PublishResult {
                     task_ids: existing.into_iter().map(|t| t.id).collect(),
+                    batch_id: requested_batch,
                 });
             }
         }
+        let batch_id = Some(requested_batch.unwrap_or_else(|| {
+            format!("pub_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
+        }));
         let accounts = self.list_accounts()?;
         struct PreparedItem {
             platform: String,
@@ -1116,7 +1147,7 @@ impl Core {
         if let Some(err) = spawn_error {
             return Err(AppError::Msg(err));
         }
-        Ok(PublishResult { task_ids })
+        Ok(PublishResult { task_ids, batch_id })
     }
 
     pub fn spawn_task(self: &Arc<Self>, task_id: String) -> AppResult<()> {
@@ -1577,7 +1608,7 @@ impl Core {
             out.push_str("…（仅显示日志尾部）\n");
         }
         out.push_str(&tail.join("\n"));
-        Ok(out)
+        Ok(strip_ansi_sequences(&out))
     }
 
     fn fail_task(&self, task_id: &str, progress: Option<i64>, message: &str) {
@@ -1685,15 +1716,19 @@ impl Core {
         if task.platform == "weibo" {
             return Err(AppError::Msg("微博暂不支持自动回查审核状态，请到微博后台查看".into()));
         }
-        if task.title.trim().is_empty() {
-            return Err(AppError::Msg(
-                "无标题作品无法按标题定位回查状态，请到平台后台查看".into(),
-            ));
-        }
         let settings = self.get_settings()?;
         if settings.fake_mode {
             return Err(AppError::Msg("演练模式不支持刷新平台状态".into()));
         }
+        // 标题为选填：无标题作品用描述（或话题）辅助定位，并带上提交时间供按发布时间匹配最新作品
+        let caption = status_lookup_caption(task.payload.as_ref());
+        let published_at = task
+            .result
+            .as_ref()
+            .and_then(|r| r.get("submittedAt"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| task.updated_at.clone());
         let base_checks = task
             .status_checks
             .max(
@@ -1726,6 +1761,8 @@ impl Core {
             "accountName": account.account_name,
             "headless": settings.headless,
             "title": task.title,
+            "caption": caption,
+            "publishedAt": published_at,
         });
         let outcome = self
             .run_worker_json("status", &payload, &settings, Duration::from_secs(150))
@@ -1847,116 +1884,6 @@ impl Core {
             Ok(updated) => Ok(Some(updated)),
             Err(e) => Err(e),
         }
-    }
-
-    /// 读取账号在平台的作品资产列表（抖音 / 快手 / 视频号；微博暂未适配）。
-    pub async fn works_list(self: &Arc<Self>, platform: &str, account_id: &str) -> AppResult<Vec<PlatformWork>> {
-        if !is_valid_platform(platform) {
-            return Err(AppError::Msg(format!("不支持的平台：{platform}")));
-        }
-        if platform == "weibo" {
-            return Err(AppError::Msg("微博账号资产管理与撤销发布暂未适配，请到微博后台处理".into()));
-        }
-        let settings = self.get_settings()?;
-        if settings.fake_mode {
-            return Err(AppError::Msg("演练模式不支持读取真实平台作品".into()));
-        }
-        let _profile_guard = self.lock_profile(account_id, Duration::from_secs(300)).await?;
-        let (account, cookie_path) = self.prepare_cookie_file(account_id)?;
-        if account.platform != platform {
-            return Err(AppError::Msg("账号与平台不匹配".into()));
-        }
-        if cookie_path.is_none() {
-            return Err(AppError::Msg("账号未登录，请先完成扫码登录".into()));
-        }
-        let payload = json!({
-            "action": "list",
-            "platform": account.platform,
-            "accountId": account.id,
-            "accountName": account.account_name,
-            "headless": settings.headless,
-        });
-        let outcome = self
-            .run_worker_json("works", &payload, &settings, Duration::from_secs(180))
-            .await;
-        self.reseal_cookie(account_id);
-        self.cleanup_cookie_file(account_id);
-        let (ok, message, data) = outcome?;
-        if !ok {
-            if message.contains("登录态已失效") || message.contains("重新扫码") {
-                self.mark_account_invalid(account_id);
-            }
-            return Err(AppError::Msg(if message.trim().is_empty() {
-                "读取作品列表失败".into()
-            } else {
-                message
-            }));
-        }
-        let works_value = data
-            .as_ref()
-            .and_then(|d| d.get("works"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        serde_json::from_value(works_value)
-            .map_err(|e| AppError::Msg(format!("解析作品列表失败：{e}")))
-    }
-
-    /// 撤销并删除账号下指定作品（按标题 / 作品 ID 定位，删除后重新拉取列表确认）。
-    pub async fn work_delete(
-        self: &Arc<Self>,
-        platform: &str,
-        account_id: &str,
-        work_id: &str,
-        title: &str,
-    ) -> AppResult<Value> {
-        if !is_valid_platform(platform) {
-            return Err(AppError::Msg(format!("不支持的平台：{platform}")));
-        }
-        if platform == "weibo" {
-            return Err(AppError::Msg("微博账号资产管理与撤销发布暂未适配，请到微博后台处理".into()));
-        }
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(AppError::Msg("缺少要删除的作品标题".into()));
-        }
-        let settings = self.get_settings()?;
-        if settings.fake_mode {
-            return Err(AppError::Msg("演练模式不支持删除真实平台作品".into()));
-        }
-        let _profile_guard = self.lock_profile(account_id, Duration::from_secs(300)).await?;
-        let (account, cookie_path) = self.prepare_cookie_file(account_id)?;
-        if account.platform != platform {
-            return Err(AppError::Msg("账号与平台不匹配".into()));
-        }
-        if cookie_path.is_none() {
-            return Err(AppError::Msg("账号未登录，请先完成扫码登录".into()));
-        }
-        let payload = json!({
-            "action": "delete",
-            "platform": account.platform,
-            "accountId": account.id,
-            "accountName": account.account_name,
-            "headless": settings.headless,
-            "workId": work_id.trim(),
-            "title": title,
-        });
-        let outcome = self
-            .run_worker_json("works", &payload, &settings, Duration::from_secs(180))
-            .await;
-        self.reseal_cookie(account_id);
-        self.cleanup_cookie_file(account_id);
-        let (ok, message, data) = outcome?;
-        if !ok {
-            if message.contains("登录态已失效") || message.contains("重新扫码") {
-                self.mark_account_invalid(account_id);
-            }
-            return Err(AppError::Msg(if message.trim().is_empty() {
-                "删除作品失败".into()
-            } else {
-                message
-            }));
-        }
-        Ok(data.unwrap_or_else(|| json!({ "deleted": true })))
     }
 
     pub fn task_retry(self: &Arc<Self>, id: &str) -> AppResult<Task> {
@@ -2109,6 +2036,29 @@ pub(crate) fn sanitize_account_name(name: &str) -> String {
 
 pub(crate) fn relative_cookie_name(platform: &str, account_name: &str) -> String {
     format!("{platform}_{}.json", sanitize_account_name(account_name))
+}
+
+/// 无标题作品回查状态时的辅助定位文本：优先用描述，其次用话题标签（#a #b）。
+fn status_lookup_caption(payload: Option<&Value>) -> String {
+    let Some(p) = payload else {
+        return String::new();
+    };
+    let desc = p.get("desc").and_then(Value::as_str).unwrap_or("").trim();
+    if !desc.is_empty() {
+        return desc.to_string();
+    }
+    p.get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|t| t.trim().trim_start_matches('#').trim())
+                .filter(|t| !t.is_empty())
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
 }
 
 /// 平台状态历史条目所需的精简字段。
@@ -2586,6 +2536,50 @@ fn clean_opt(value: &Option<String>) -> Option<String> {
         .as_ref()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// 去除上游 loguru 写出的 ANSI 颜色/控制序列，任务详情日志抽屉里只展示纯文本。
+fn strip_ansi_sequences(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1b}' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            // CSI：ESC [ 参数/中间字节(0x20-0x3F)* 终止字节(0x40-0x7E)
+            Some('[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC：ESC ] ... BEL 或 ESC \
+            Some(']') => {
+                chars.next();
+                while let Some(c) = chars.next() {
+                    if c == '\u{07}' {
+                        break;
+                    }
+                    if c == '\u{1b}' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some(other) => {
+                chars.next();
+                let _ = other;
+            }
+            None => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -3085,6 +3079,8 @@ mod tests {
         let first = core.publish_submit(base()).unwrap();
         let second = core.publish_submit(base()).unwrap();
         assert_eq!(first.task_ids, second.task_ids);
+        assert_eq!(first.batch_id.as_deref(), Some("req-idem-001"));
+        assert_eq!(second.batch_id, first.batch_id);
         assert_eq!(core.task_list(None).unwrap().len(), 1, "same request_id must not duplicate tasks");
 
         let past = PublishRequest {
@@ -3135,7 +3131,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 多平台并发：不同账号的两个发布任务应同时在运行（受并发信号量 2 控制），同账号仍由 profile 锁串行。
+    /// 一次发布提交（多平台）= 一个发布任务：所有平台子任务共享同一 batch_id，不同提交分组不同。
+    #[test]
+    fn publish_groups_multi_platform_into_single_batch() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-group-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        core.update_settings(Settings { fake_mode: true, headless: true, max_history: 50 }).unwrap();
+        {
+            let conn = core.db.lock().unwrap();
+            db::upsert_account(&conn, "acc_dy", "douyin", "dy", "dy", "douyin_dy.json", b"blob").unwrap();
+            db::upsert_account(&conn, "acc_ks", "kuaishou", "ks", "ks", "kuaishou_ks.json", b"blob").unwrap();
+        }
+        let req = |title: &str| PublishRequest {
+            video_path: "/tmp/fake.mp4".into(),
+            auto_start: false,
+            request_id: None,
+            allow_duplicate: true,
+            items: vec![
+                PublishItem {
+                    platform: "douyin".into(),
+                    account_id: "acc_dy".into(),
+                    title: title.into(),
+                    ..Default::default()
+                },
+                PublishItem {
+                    platform: "kuaishou".into(),
+                    account_id: "acc_ks".into(),
+                    title: title.into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let first = core.publish_submit(req("分组测试一")).unwrap();
+        let second = core.publish_submit(req("分组测试二")).unwrap();
+        assert_eq!(first.task_ids.len(), 2);
+        let batch = first.batch_id.clone().expect("多平台提交应自动分配 batch_id");
+        assert!(batch.starts_with("pub_"), "自动 batch_id 格式：{batch}");
+        let tasks: Vec<Task> = first.task_ids.iter().map(|id| core.task_get(id).unwrap()).collect();
+        assert!(
+            tasks.iter().all(|t| t.batch_id.as_deref() == Some(batch.as_str())),
+            "同一次发布的平台子任务必须共享同一 batch_id：{tasks:?}"
+        );
+        assert!(second.batch_id.is_some());
+        assert_ne!(second.batch_id, first.batch_id, "不同发布应分属不同发布任务");
+        assert_eq!(core.task_list(None).unwrap().len(), 4);
+        let by_batch = db::list_tasks_by_batch(&core.db.lock().unwrap(), &batch).unwrap();
+        assert_eq!(by_batch.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 视频格式限制：仅允许 mp4 / mov（忽略大小写），其他格式在分析、自动封面与发布提交时均被拒绝。
+    #[test]
+    fn video_format_only_mp4_mov_is_accepted() {
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-video-format-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        core.update_settings(Settings { fake_mode: true, headless: true, max_history: 50 }).unwrap();
+
+        for name in ["clip.mp4", "clip.MP4", "clip.mov", "clip.MOV", "/a/b/片段.Mov"] {
+            assert!(Core::video_format_supported(name), "{name} should be accepted");
+        }
+        for name in ["clip.avi", "clip.mkv", "clip.webm", "clip.flv", "clip.wmv", "clip.m4v", "clip", "clip.mp4.txt"] {
+            assert!(!Core::video_format_supported(name), "{name} should be rejected");
+        }
+
+        // 分析视频：存在但非 mp4 / mov 的文件直接拒绝（不会调用 Python worker）
+        let avi = dir.join("clip.avi");
+        std::fs::write(&avi, b"not-a-video").unwrap();
+        let err = core.analyze_video(avi.to_str().unwrap()).unwrap_err().to_string();
+        assert!(err.contains("仅支持 mp4 / mov"), "analyze_video error: {err}");
+
+        let submit_with = |path: &str| {
+            core.publish_submit(PublishRequest {
+                video_path: path.into(),
+                auto_start: false,
+                request_id: None,
+                allow_duplicate: true,
+                items: vec![PublishItem {
+                    platform: "douyin".into(),
+                    account_id: "acc_x".into(),
+                    title: "格式校验".into(),
+                    ..Default::default()
+                }],
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        // 发布提交：非 mp4 / mov 在平台校验前即被拦截
+        let err = submit_with("/tmp/clip.mkv");
+        assert!(err.contains("仅支持 mp4 / mov"), "publish_submit error: {err}");
+        let err = submit_with("/tmp/clip.webm");
+        assert!(err.contains("仅支持 mp4 / mov"), "publish_submit error: {err}");
+        // 大写 .MOV 可以通过格式校验（随后因账号不存在被拒，错误信息不再提格式）
+        let err = submit_with("/tmp/clip.MOV");
+        assert!(!err.contains("仅支持 mp4 / mov"), "uppercase MOV should pass format check: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 任务日志尾部去除 ANSI 颜色序列（含真彩色 SGR），保留纯文本与换行。
+    #[test]
+    fn strip_ansi_sequences_removes_sgr_codes() {
+        let raw = "\u{1b}[38;2;156;191;221mINFO\u{1b}[0m: \u{1b}[97m正在上传视频中…\u{1b}[0m\n第二行 \u{1b}[31m红\u{1b}[0m";
+        assert_eq!(strip_ansi_sequences(raw), "INFO: 正在上传视频中…\n第二行 红");
+        assert_eq!(strip_ansi_sequences("no escape"), "no escape");
+    }
+
+    /// 默认发布并发与四平台数量一致：一次多平台发布可同时启动四个平台子任务（环境变量可覆盖）。
+    #[test]
+    fn default_publish_concurrency_is_four() {
+        let _ = std::env::remove_var("VIDEO_PUBLISHER_PUBLISH_CONCURRENCY");
+        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
+        let dir = std::env::temp_dir().join(format!("vp-concurrency-default-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.clone()).unwrap();
+        assert_eq!(core.publish_semaphore.available_permits(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多平台并发：不同账号的两个发布任务应同时在运行（受并发信号量控制），同账号仍由 profile 锁串行。
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn publish_runs_different_accounts_concurrently() {
         std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
@@ -3265,6 +3381,21 @@ mod tests {
         assert_eq!(status["history"].as_array().unwrap().len(), 2);
     }
 
+    /// 无标题作品回查定位文本：描述优先，其次话题标签。
+    #[test]
+    fn status_lookup_caption_prefers_desc_then_tags() {
+        assert_eq!(
+            status_lookup_caption(Some(&json!({"desc": "  我的描述 ", "tags": ["a"]}))),
+            "我的描述"
+        );
+        assert_eq!(
+            status_lookup_caption(Some(&json!({"desc": " ", "tags": ["a", "#b", " "]}))),
+            "#a #b"
+        );
+        assert_eq!(status_lookup_caption(Some(&json!({}))), "");
+        assert_eq!(status_lookup_caption(None), "");
+    }
+
     /// 平台状态刷新前置校验：仅成功任务可刷新；微博不支持自动回查；无 Cookie 报错。
     #[tokio::test]
     async fn task_refresh_status_validation() {
@@ -3304,7 +3435,7 @@ mod tests {
         let err = core.task_refresh_status(&wb.id).await.unwrap_err().to_string();
         assert!(err.contains("微博暂不支持"), "unexpected error: {err}");
 
-        // 无标题任务无法按标题定位，直接拒绝且不启动浏览器
+        // 无标题任务同样允许回查（worker 按描述 / 发布时间定位最新作品），不再以「无标题」拒绝
         let empty = {
             let conn = core.db.lock().unwrap();
             let t = db::create_task(&conn, "douyin", "acc_empty", "dy", "", "{}").unwrap();
@@ -3312,29 +3443,8 @@ mod tests {
             t
         };
         let err = core.task_refresh_status(&empty.id).await.unwrap_err().to_string();
-        assert!(err.contains("无标题作品"), "unexpected error: {err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn works_validation_errors() {
-        std::env::set_var("VIDEO_PUBLISHER_KEY_FILE", "1");
-        let dir = std::env::temp_dir().join(format!("vp-works-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let core = Core::new(dir.clone()).unwrap();
-        core.update_settings(Settings { fake_mode: true, headless: true, max_history: 50 }).unwrap();
-
-        let err = core.works_list("douyin", "acc_x").await.unwrap_err().to_string();
-        assert!(err.contains("演练模式"), "unexpected error: {err}");
-        let err = core.works_list("weibo", "acc_x").await.unwrap_err().to_string();
-        assert!(err.contains("暂未适配"), "unexpected error: {err}");
-        let err = core.work_delete("kuaishou", "acc_x", "w1", "  ").await.unwrap_err().to_string();
-        assert!(err.contains("缺少要删除的作品标题"), "unexpected error: {err}");
-
-        core.update_settings(Settings { fake_mode: false, headless: true, max_history: 50 }).unwrap();
-        let err = core.work_delete("weibo", "acc_x", "w1", "标题").await.unwrap_err().to_string();
-        assert!(err.contains("暂未适配"), "unexpected error: {err}");
+        assert!(!err.contains("无标题"), "unexpected error: {err}");
+        assert!(err.contains("账号不存在"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

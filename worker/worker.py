@@ -139,6 +139,101 @@ def account_cookie_file(platform: str, account_name: str) -> Path:
     return DATA_DIR / "cookies" / f"{platform}_{safe_name}.json"
 
 
+_COOKIE_DOMAINS = {
+    "douyin": ("douyin.com",),
+    "kuaishou": ("kuaishou.com",),
+    "tencent": ("weixin.qq.com", "qq.com"),
+    "weibo": ("weibo.com", "weibo.cn"),
+}
+
+_LOGIN_PROBE_URLS = {
+    "douyin": "https://creator.douyin.com/creator-micro/content/upload",
+    "kuaishou": "https://cp.kuaishou.com/article/publish/video",
+    "tencent": "https://channels.weixin.qq.com/platform/post/create",
+    "weibo": "https://weibo.com/",
+}
+
+
+def _cookie_file_has_live_session(platform: str, cookie_file: Path) -> bool:
+    """本地快速判断 Cookie 文件是否仍含未过期的平台域登录 Cookie。
+
+    用于替代发布前再启动一次浏览器做 cookie_auth 预检（抖音/快手/视频号各可省去一次
+    Chromium 启动与 2.5–8 秒页面等待）。若服务端已失效，上传失败路径会再调用
+    _confirm_login_invalid 做一次轻量页面判定并把错误归类为 LOGIN_REQUIRED。
+    """
+    try:
+        if not cookie_file.is_file():
+            return False
+        data = json.loads(cookie_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    cookies = data.get("cookies") if isinstance(data, dict) else data
+    if not isinstance(cookies, list):
+        return False
+    domains = _COOKIE_DOMAINS.get(platform, ())
+    now = time.time()
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        value = str(cookie.get("value") or "").strip()
+        if not name or not value:
+            continue
+        domain = str(cookie.get("domain") or "").lower()
+        if domains and not any(part in domain for part in domains):
+            continue
+        expires = cookie.get("expires")
+        if isinstance(expires, (int, float)) and expires > 0 and expires < now:
+            continue
+        return True
+    return False
+
+
+def _login_required_message(platform: str) -> str:
+    label = PLATFORM_LABELS.get(platform, platform)
+    return f"{label}登录态已失效，请先在账号矩阵重新扫码登录"
+
+
+def _make_local_cookie_auth(platform: str) -> Callable[[Any], Any]:
+    """返回异步本地 cookie_auth：替换上游 validate_base_args 内的浏览器预检（仅发布进程内使用）。"""
+
+    async def _auth(account_file: Any) -> bool:
+        return _cookie_file_has_live_session(platform, Path(str(account_file)))
+
+    return _auth
+
+
+async def _confirm_login_invalid(platform: str, cookie_file: Path, headless: bool) -> bool:
+    """上传失败后确认是否登录态失效：只启动一次轻量页面并复用 publish_status 的登录页判定。"""
+    url = _LOGIN_PROBE_URLS.get(platform)
+    if not url or not cookie_file.is_file():
+        return False
+    try:
+        from publish_status import _page_requires_login
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        import patchright.async_api as pw_api  # type: ignore
+
+        async with pw_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                headless=headless, channel="chromium", args=["--no-sandbox"]
+            )
+            try:
+                context = await browser.new_context(storage_state=str(cookie_file))
+                page = await context.new_page()
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                await page.wait_for_timeout(1200)
+                return await _page_requires_login(page, platform, page.url or "")
+            finally:
+                try:
+                    await browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def upstream_commit() -> str:
     for candidate in (WORKER_DIR / "upstream" / "UPSTREAM_COMMIT", UPSTREAM_DIR / ".upstream_commit"):
         try:
@@ -582,6 +677,10 @@ async def _real_publish(req: dict[str, Any]) -> None:
     if not cookie_file.is_file():
         emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
         return
+    from publish_status import LoginRequiredError
+
+    if not _cookie_file_has_live_session(platform, cookie_file):
+        raise LoginRequiredError(_login_required_message(platform))
 
     ensure_upstream_on_path()
     # 发布使用账号持久化浏览器档案（Cookie 文件作为缺失登录态的种子）。
@@ -590,6 +689,10 @@ async def _real_publish(req: dict[str, Any]) -> None:
     description = str(req.get("desc") or "")
     tags = [str(t) for t in (req.get("tags") or []) if str(t).strip()]
     schedule = _parse_schedule(req.get("schedule"))
+    caption = description.strip()
+    if tags:
+        tag_text = " ".join("#" + t.strip().lstrip("#") for t in tags if t.strip())
+        caption = f"{caption} {tag_text}".strip()
 
     def _opt_path(key: str) -> Path | None:
         value = req.get(key)
@@ -616,9 +719,10 @@ async def _real_publish(req: dict[str, Any]) -> None:
     from publish_status import begin_capture, draft_info, finish_capture
 
     is_draft = platform == "tencent" and bool(req.get("draft", False))
+    original_skipped = False
     tracker = ProgressTracker(emit_progress, start_value=6.0, initial_message="准备发布…")
     tracker.start()
-    begin_capture(platform, title)
+    begin_capture(platform, title, caption)
     tracker.stage(10, "正在启动浏览器…", ceiling=16)
 
     if platform == "douyin":
@@ -632,8 +736,33 @@ async def _real_publish(req: dict[str, Any]) -> None:
         )
 
         _patch_douyin_cookie_auth()
+        # 发布流程内把上游 cookie_auth 换成本地快速校验：validate_base_args 不再二次启动浏览器。
+        import uploader.douyin_uploader.main as douyin_main
+
+        douyin_main.cookie_auth = _make_local_cookie_auth("douyin")  # type: ignore[assignment]
         allow_empty_title_on(DouYinVideo)
         install_log_progress("douyin", tracker)
+        # 跳过上游 upload_video 内部的 douyin_setup 浏览器预检：发布前已用本地 Cookie 快速校验，
+        # 真正上传流程自身会打开上传页；若失败再由下方 except 做一次轻量登录态判定。
+        import sau_commands.douyin as douyin_cmd
+
+        async def _fast_douyin_setup(
+            account_file: Any,
+            handle: bool = False,
+            return_detail: bool = False,
+            **_kwargs: Any,
+        ) -> Any:
+            ok = _cookie_file_has_live_session("douyin", Path(str(account_file)))
+            if return_detail:
+                return {
+                    "success": ok,
+                    "status": "cookie_valid" if ok else "cookie_invalid",
+                    "message": "cookie有效" if ok else "cookie文件不存在或已失效",
+                    "account_file": str(account_file),
+                }
+            return ok
+
+        douyin_cmd.douyin_setup = _fast_douyin_setup  # type: ignore[assignment]
         # 清理上次残留的验证码，避免误用；运行期间由桌面端弹窗写入 DATA_DIR/verify_code.txt。
         for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
             try:
@@ -661,9 +790,15 @@ async def _real_publish(req: dict[str, Any]) -> None:
             collection_name=req.get("collection") or None,
         )
         tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
-        arm_status_capture("douyin", title)
+        arm_status_capture("douyin", title, caption)
         try:
             await upload_video(request)
+        except Exception as exc:
+            if isinstance(exc, LoginRequiredError):
+                raise
+            if await _confirm_login_invalid("douyin", cookie_file, headless):
+                raise LoginRequiredError(_login_required_message("douyin")) from exc
+            raise
         finally:
             for stale in (DATA_DIR / "verify_code.txt", UPSTREAM_DIR / "verify_code.txt"):
                 try:
@@ -675,15 +810,14 @@ async def _real_publish(req: dict[str, Any]) -> None:
         from uploader.ks_uploader.main import (
             KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE,
             KUAISHOU_PUBLISH_STRATEGY_SCHEDULED,
-            ks_setup,
         )
 
         allow_empty_title_on(PatchedKSVideo)
+        import uploader.ks_uploader.main as kuaishou_main
+
+        kuaishou_main.cookie_auth = _make_local_cookie_auth("kuaishou")  # type: ignore[assignment]
         install_log_progress("kuaishou", tracker)
         strategy = KUAISHOU_PUBLISH_STRATEGY_SCHEDULED if schedule else KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE
-        tracker.stage(16, "正在检查快手登录态…", ceiling=22)
-        if not await ks_setup(str(cookie_file), handle=False):
-            raise RuntimeError("快手登录态已失效，请先在账号管理重新扫码登录")
         app = PatchedKSVideo(
             title=title,
             file_path=str(video_path),
@@ -699,22 +833,28 @@ async def _real_publish(req: dict[str, Any]) -> None:
             author_declaration=content_decl or "内容无需添加声明",
         )
         tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
-        arm_status_capture("kuaishou", title)
-        await app.main()
+        arm_status_capture("kuaishou", title, caption)
+        try:
+            await app.main()
+        except Exception as exc:
+            if isinstance(exc, LoginRequiredError):
+                raise
+            if await _confirm_login_invalid("kuaishou", cookie_file, headless):
+                raise LoginRequiredError(_login_required_message("kuaishou")) from exc
+            raise
     elif platform == "tencent":
         from declaration_patches import PatchedTencentVideo, allow_empty_title_on
         from uploader.tencent_uploader.main import (
             TENCENT_PUBLISH_STRATEGY_IMMEDIATE,
             TENCENT_PUBLISH_STRATEGY_SCHEDULED,
-            tencent_setup,
         )
 
         allow_empty_title_on(PatchedTencentVideo)
+        import uploader.tencent_uploader.main as tencent_main
+
+        tencent_main.cookie_auth = _make_local_cookie_auth("tencent")  # type: ignore[assignment]
         install_log_progress("tencent", tracker)
         strategy = TENCENT_PUBLISH_STRATEGY_SCHEDULED if schedule else TENCENT_PUBLISH_STRATEGY_IMMEDIATE
-        tracker.stage(16, "正在检查视频号登录态…", ceiling=22)
-        if not await tencent_setup(str(cookie_file), handle=False):
-            raise RuntimeError("视频号登录态已失效，请先在账号管理重新扫码登录")
         app = PatchedTencentVideo(
             title=title,
             file_path=str(video_path),
@@ -742,12 +882,25 @@ async def _real_publish(req: dict[str, Any]) -> None:
             shoot_region=shoot_region or None,
         )
         tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
-        arm_status_capture("tencent", title)
-        await app.main()
+        arm_status_capture("tencent", title, caption)
+        try:
+            await app.main()
+        except Exception as exc:
+            if isinstance(exc, LoginRequiredError):
+                raise
+            if await _confirm_login_invalid("tencent", cookie_file, headless):
+                raise LoginRequiredError(_login_required_message("tencent")) from exc
+            raise
+        original_skipped = bool(getattr(app, "original_skipped", False))
+        if original_skipped:
+            emit_status("视频号账号无原创声明资格，已跳过原创声明继续发布")
     elif platform == "weibo":
         from declaration_patches import PatchedWeiBoVideo, allow_empty_title_on
 
         allow_empty_title_on(PatchedWeiBoVideo)
+        import uploader.weibo_uploader.main as weibo_main
+
+        weibo_main.cookie_auth = _make_local_cookie_auth("weibo")  # type: ignore[assignment]
         install_log_progress("weibo", tracker)
         cover = _opt_path("cover") or _opt_path("coverPortrait")
         if cover is None:
@@ -767,8 +920,15 @@ async def _real_publish(req: dict[str, Any]) -> None:
             extra_statement=extra_statement,
         )
         tracker.stage(26, f"正在打开{label}发布页并准备上传…", ceiling=34)
-        arm_status_capture("weibo", title)
-        await app.main()
+        arm_status_capture("weibo", title, caption)
+        try:
+            await app.main()
+        except Exception as exc:
+            if isinstance(exc, LoginRequiredError):
+                raise
+            if await _confirm_login_invalid("weibo", cookie_file, headless):
+                raise LoginRequiredError(_login_required_message("weibo")) from exc
+            raise
     else:
         raise ValueError(f"Unsupported platform: {platform}")
 
@@ -786,6 +946,8 @@ async def _real_publish(req: dict[str, Any]) -> None:
     else:
         result_msg = f"{label} 已提交（等待平台审核/发布）"
 
+    if original_skipped:
+        result_msg = f"{result_msg}（该视频号账号无原创声明资格，已跳过原创声明）"
     tracker.finish(True, result_msg)
     emit_result(
         True,
@@ -799,7 +961,8 @@ async def _real_publish(req: dict[str, Any]) -> None:
             "declaration": {
                 "contentDeclaration": content_decl,
                 "videoType": video_type if platform == "weibo" else None,
-                "isOriginal": is_original if platform == "tencent" else None,
+                "isOriginal": (is_original and not original_skipped) if platform == "tencent" else None,
+                "originalSkipped": True if original_skipped else None,
                 "originalCategory": original_category,
                 "repostSource": repost_source or None,
                 "shootDate": shoot_date or None,
@@ -816,6 +979,8 @@ async def _real_status(req: dict[str, Any]) -> None:
     platform = str(req.get("platform") or "")
     account_name = str(req.get("accountName") or "")
     title = str(req.get("title") or "")
+    caption = str(req.get("caption") or "")
+    published_at = str(req.get("publishedAt") or "")
     headless = bool(req.get("headless", True))
     if platform == "weibo":
         emit_result(False, "微博暂不支持自动回查审核状态，请到微博后台查看")
@@ -833,7 +998,14 @@ async def _real_status(req: dict[str, Any]) -> None:
     from publish_status import LoginRequiredError, check_publish_status
 
     try:
-        info = await check_publish_status(platform, title, cookie_file=cookie_file, headless=headless)
+        info = await check_publish_status(
+            platform,
+            title,
+            cookie_file=cookie_file,
+            headless=headless,
+            caption=caption,
+            published_at=published_at,
+        )
     except LoginRequiredError as exc:
         emit_result(
             False,
@@ -854,62 +1026,6 @@ async def _real_status(req: dict[str, Any]) -> None:
         f"平台状态：{label}",
         {"publishStatus": info, "platform": platform, "checkedAt": now_iso()},
     )
-
-
-async def _real_works(req: dict[str, Any]) -> None:
-    """读取账号作品资产（action=list）或撤销/删除指定作品（action=delete）。"""
-    platform = str(req.get("platform") or "")
-    action = str(req.get("action") or "list").strip().lower()
-    account_name = str(req.get("accountName") or "")
-    headless = bool(req.get("headless", True))
-    label = PLATFORM_LABELS.get(platform, platform)
-    if platform == "weibo":
-        emit_result(False, "微博账号资产管理与撤销发布暂未适配，请到微博后台处理")
-        return
-    if platform not in ("douyin", "kuaishou", "tencent"):
-        emit_result(False, f"不支持的平台：{platform}")
-        return
-    cookie_file = account_cookie_file(platform, account_name)
-    if not cookie_file.is_file():
-        emit_result(False, "账号未登录：请先在账号管理完成扫码登录")
-        return
-    ensure_upstream_on_path()
-    _apply_browser_profile(platform, account_name, req.get("accountId"), seed_state=cookie_file)
-    from works import delete_work, list_works
-
-    if action == "list":
-        emit_status(f"正在读取{label}账号作品列表…")
-        try:
-            items = await list_works(platform, headless=headless, cookie_file=cookie_file, limit=30)
-        except Exception as exc:  # noqa: BLE001
-            emit_result(False, f"读取{label}作品列表失败：{exc}")
-            return
-        emit_result(
-            True,
-            f"已读取 {len(items)} 个{label}作品",
-            {"works": items, "platform": platform, "checkedAt": now_iso()},
-        )
-    elif action == "delete":
-        title = str(req.get("title") or "").strip()
-        work_id = str(req.get("workId") or "").strip()
-        if not title:
-            emit_result(False, "缺少要删除的作品标题")
-            return
-        emit_status(f"正在{label}撤销并删除作品「{title}」…")
-        try:
-            result = await delete_work(
-                platform,
-                title,
-                work_id=work_id,
-                headless=headless,
-                cookie_file=cookie_file,
-            )
-        except Exception as exc:  # noqa: BLE001
-            emit_result(False, f"删除{label}作品失败：{exc}")
-            return
-        emit_result(True, f"已撤销并删除{label}作品「{title}」", result)
-    else:
-        emit_result(False, f"未知作品操作：{action}")
 
 
 # ---------------------------------------------------------------------------
@@ -949,8 +1065,6 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
             await _fake_publish(req)
         elif method == "status":
             emit_result(False, "演练模式不支持刷新平台状态")
-        elif method == "works":
-            emit_result(False, "演练模式不支持读取或删除真实平台作品")
         else:
             emit_result(False, f"未知操作：{method}")
         return
@@ -962,15 +1076,13 @@ async def dispatch(method: str, req: dict[str, Any], fake: bool) -> None:
         await _real_publish(req)
     elif method == "status":
         await _real_status(req)
-    elif method == "works":
-        await _real_works(req)
     else:
         emit_result(False, f"未知操作：{method}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Video Publisher automation worker")
-    parser.add_argument("method", choices=["ping", "login", "check", "publish", "status", "works"])
+    parser.add_argument("method", choices=["ping", "login", "check", "publish", "status"])
     parser.add_argument("--fake", action="store_true", help="演练模式：不访问真实平台")
     args = parser.parse_args(argv)
     fake = args.fake or os.environ.get("VIDEO_PUBLISHER_FAKE") == "1"

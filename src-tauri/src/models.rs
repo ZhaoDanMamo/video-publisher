@@ -320,7 +320,7 @@ pub fn declaration_meta(platform: &str) -> Option<DeclarationMeta> {
                 repost: preset(DECLARATION_CHANNELS_REPOST, None, Some(false)),
                 ai: preset("含AI生成内容", None, Some(false)),
             },
-            note: "「视频标注」与「原创声明」是两个独立字段：开启原创声明需同意《视频号原创声明使用条款》并填写原创类型，且不得与「内容为转载」同时选择；视频标注选「内容为自行拍摄」时需填写拍摄日期与拍摄地点（国家/省/市）。".into(),
+            note: "「视频标注」与「原创声明」是两个独立字段：开启原创声明需同意《视频号原创声明使用条款》并填写原创类型，且不得与「内容为转载」同时选择；视频标注选「内容为转载」时需填写转载来源；选「内容为自行拍摄」时需填写拍摄日期与拍摄地点（国家/省/市）。".into(),
         }),
         "weibo" => Some(DeclarationMeta {
             label: "内容声明".into(),
@@ -554,29 +554,6 @@ pub struct Task {
     pub updated_at: String,
 }
 
-/// 平台账号下的一件已发布作品（用于作品资产列表与撤销发布）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformWork {
-    #[serde(default)]
-    pub work_id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub publish_time: String,
-    #[serde(default)]
-    pub url: Option<String>,
-    /// 平台返回的作品封面图 URL（列表页展示缩略图用）。
-    #[serde(default)]
-    pub cover_url: Option<String>,
-    #[serde(default)]
-    pub work_type: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub status_state: Option<String>,
-}
-
 /// 从视频中抓取的一帧候选封面（含 3:4 竖版与 4:3 横版裁剪文件，以及用于界面展示的缩略图 data URL）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -691,6 +668,9 @@ impl Default for PublishRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PublishResult {
     pub task_ids: Vec<String>,
+    /// 本次发布对应的发布任务（分组）ID；同一批各平台子任务的 batchId 均为此值。
+    #[serde(default)]
+    pub batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -841,12 +821,14 @@ pub fn normalize_declaration(platform: &str, item: &PublishItem) -> Result<Norma
             out.original_category = Some(cat);
         }
         if content == DECLARATION_CHANNELS_REPOST {
-            if let Some(src) = clean_text(&item.repost_source) {
-                if src.chars().count() > 200 {
-                    return Err("视频号：转载来源过长（最多 200 字）".into());
-                }
-                out.repost_source = Some(src);
+            // 视频号「添加转载来源」弹窗在来源为空时「完成」按钮保持禁用，必须填写
+            let src = clean_text(&item.repost_source).ok_or_else(|| {
+                "视频号：视频标注为「内容为转载」时必须填写转载来源".to_string()
+            })?;
+            if src.chars().count() > 200 {
+                return Err("视频号：转载来源过长（最多 200 字）".into());
             }
+            out.repost_source = Some(src);
         }
         if content == DECLARATION_CHANNELS_SELF_SHOOT {
             let date = clean_text(&item.shoot_date)
@@ -947,7 +929,12 @@ mod tests {
         };
         assert!(normalize_declaration("tencent", &conflict).is_err());
 
-        // 视频号：转载来源只在转载时保留
+        // 视频号：转载来源只在转载时保留，且选择转载时必填
+        let repost_missing = PublishItem {
+            content_declaration: Some("内容为转载".into()),
+            ..Default::default()
+        };
+        assert!(normalize_declaration("tencent", &repost_missing).is_err());
         let repost = PublishItem {
             content_declaration: Some("内容为转载".into()),
             repost_source: Some("  某媒体  ".into()),

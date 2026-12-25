@@ -236,28 +236,6 @@ fn task_log_tail(
 }
 
 #[tauri::command]
-async fn works_list(
-    state: tauri::State<'_, Arc<Core>>,
-    platform: String,
-    account_id: String,
-) -> AppResult<Vec<PlatformWork>> {
-    let core = Arc::clone(state.inner());
-    core.works_list(&platform, &account_id).await
-}
-
-#[tauri::command]
-async fn work_delete(
-    state: tauri::State<'_, Arc<Core>>,
-    platform: String,
-    account_id: String,
-    work_id: String,
-    title: String,
-) -> AppResult<Value> {
-    let core = Arc::clone(state.inner());
-    core.work_delete(&platform, &account_id, &work_id, &title).await
-}
-
-#[tauri::command]
 fn preset_overrides_get(state: tauri::State<'_, Arc<Core>>) -> AppResult<PresetOverrides> {
     state.get_preset_overrides()
 }
@@ -397,9 +375,14 @@ async fn pick_file(app: tauri::AppHandle, kind: Option<String>) -> AppResult<Opt
         Some("video") => "选择视频文件",
         _ => "选择文件",
     };
+    let mut dialog = app.dialog().file().set_title(title);
+    if kind.as_deref() == Some("video") {
+        // 视频仅允许 mp4 / mov；选择后前后端仍会再做格式校验兜底。
+        dialog = dialog.add_filter("视频文件 (mp4 / mov)", &["mp4", "mov"]);
+    }
     // blocking_pick_file 内部通过 run_on_main_thread 弹窗并同步等待结果，必须放在 async
     // 命令（非主线程）里调用，否则 Windows 上主线程执行同步命令时会死锁。
-    let picked = app.dialog().file().set_title(title).blocking_pick_file();
+    let picked = dialog.blocking_pick_file();
     match picked {
         Some(fp) => match fp.into_path() {
             Ok(path) => Ok(Some(path.to_string_lossy().to_string())),
@@ -493,8 +476,6 @@ pub fn run_app() {
             task_refresh_status,
             task_auto_refresh_once,
             task_log_tail,
-            works_list,
-            work_delete,
             preset_overrides_get,
             preset_override_save,
             preset_override_reset,

@@ -81,7 +81,7 @@ pub struct McpPublishItem {
     /// 视频号：原创类型（is_original=true 时必填，以发布页「原创类型」选项为准，可先看 platform_list 的 originalCategories）。
     #[serde(default)]
     pub original_category: Option<String>,
-    /// 视频号：转载来源（视频标注=内容为转载时可选填）。
+    /// 视频号：转载来源（视频标注=内容为转载时必填）。
     #[serde(default)]
     pub repost_source: Option<String>,
     /// 视频号：拍摄日期 YYYY-MM-DD（视频标注=内容为自行拍摄时必填）。
@@ -97,9 +97,9 @@ pub struct McpPublishItem {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct VideoPublishArgs {
-    /// 本地视频文件绝对路径（mp4/mov）
+    /// 本地视频文件绝对路径（仅支持 mp4 / mov 格式）
     pub video_path: String,
-    /// 要发布的平台与账号组合，每项对应一个独立任务
+    /// 要发布的平台与账号组合；一次发布视为一个发布任务（共享 batchId），每项是该任务下的一个平台子任务
     pub items: Vec<McpPublishItem>,
     /// true 时等待所有任务到达终态（成功/失败/取消）再返回，默认 false
     #[serde(default)]
@@ -151,7 +151,7 @@ impl McpServer {
         serde_json::to_string_pretty(&account).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "提交多平台视频发布任务。每项包含平台、账号与各自的标题/简介/话题/封面/定时/作品类型声明等。发布前请先调用 platform_list（查看各平台 declaration 选项与 original/repost/ai 预设）和 account_list；不传 content_declaration 时使用平台默认（不声明）。默认立即返回 taskIds，可用 task_get/task_list 查询进度。微博需要封面：不传 cover/cover_portrait 时会自动从视频抓取首帧作为封面。")]
+    #[tool(description = "提交一次多平台视频发布：一次调用算一个发布任务（返回 batchId），items 中每个平台是同一发布任务下的平台子任务（taskIds）。每项包含平台、账号与各自的标题/简介/话题/封面/定时/作品类型声明等。发布前请先调用 platform_list（查看各平台 declaration 选项与 original/repost/ai 预设）和 account_list；不传 content_declaration 时使用平台默认（不声明）。默认立即返回 batchId 与 taskIds，可用 task_get/task_list 查询进度。微博需要封面：不传 cover/cover_portrait 时会自动从视频抓取首帧作为封面。")]
     async fn video_publish(&self, Parameters(args): Parameters<VideoPublishArgs>) -> Result<String, String> {
         let request = PublishRequest {
             video_path: args.video_path,
@@ -213,13 +213,14 @@ impl McpServer {
             }
         }
         let payload = json!({
+            "batchId": result.batch_id,
             "taskIds": result.task_ids,
             "tasks": tasks,
         });
         serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "列出最近的发布任务（包含排队中、运行中及已完成），默认 50 条")]
+    #[tool(description = "列出最近的发布任务平台子任务（包含排队中、运行中及已完成），默认 50 条；同一次视频发布的各平台子任务共享 batchId，可按 batchId 归为一个发布任务查看多平台状态")]
     async fn task_list(&self, Parameters(args): Parameters<TaskListArgs>) -> Result<String, String> {
         let limit = args.limit.map(|n| n as i64);
         let tasks = self.core.task_list(limit).map_err(|e| e.to_string())?;
@@ -248,7 +249,7 @@ impl McpServer {
         serde_json::to_string_pretty(&task).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "查询发布历史（成功、失败、已取消的任务），按更新时间倒序")]
+    #[tool(description = "查询发布历史（成功、失败、已取消的平台子任务），按更新时间倒序；同一发布任务的各平台子任务共享 batchId")]
     async fn publish_history(&self, Parameters(args): Parameters<TaskListArgs>) -> Result<String, String> {
         let limit = args.limit.map(|n| n as i64);
         let tasks = self.core.history_list(limit).map_err(|e| e.to_string())?;

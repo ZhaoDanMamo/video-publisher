@@ -8,7 +8,7 @@
 ## 调用方式
 
 ```bash
-<python> worker/worker.py <ping|login|check|publish|status|works> [--fake]
+<python> worker/worker.py <ping|login|check|publish|status> [--fake]
 ```
 
 环境变量：
@@ -67,7 +67,6 @@
 - 已完成任务可调用 `status` 回查（桌面端自动按 1/3/5/10 分钟退避回查，也可手动/通过 MCP `task_refresh_status`）：worker 打开平台作品管理页（抖音 `/creator-micro/content/manage`、快手 `/article/manage/video?status=0`、视频号 `/platform/post/list`），按标题匹配读取最新状态；页面跳转登录页或出现可见登录提示时返回 `{loginRequired:true}`，Rust 将账号标记为 `invalid` 并提示重新扫码；微博暂不支持自动回查，返回错误提示到平台后台查看。
 - 桌面端账号矩阵不经过 worker 登录：由 Tauri 后端 `src-tauri/src/embedded.rs` 在应用内创建真实子 WKWebView 加载平台官方登录/管理页；登录成功后由 Rust 将 WKWebView 的 Cookie 与 localStorage 整理成 Playwright `storage_state` 格式（`{cookies:[{name,value,domain,path,expires,httpOnly,secure,sameSite}], origins:[{origin,localStorage:[{name,value}]}]}`）加密写入数据库，并在 worker 运行时解密为 `cookies/{platform}_{alias}.json` 种子；域 Cookie 保留 `.douyin.com` 这类前导点。
 - worker `login` 请求（`account_login_start` 备用接口 / CLI）仍保留：按设置里的 `headless` 运行，在平台真实登录页提取二维码并通过 `qr` 事件推送；生成的同一 storage_state 格式 Cookie 文件由 Rust 加密入库。
-- `works` 请求：`{action: "list", platform, accountId, accountName, headless}` → `result.data.works`（`[{workId,title,publishTime,url,coverUrl,workType,status,statusState}]`，`coverUrl` 从平台列表 JSON 自动提取）；`action: "delete"` 额外携带 `workId`/`title`，复用同一账号持久化浏览器档案打开作品管理页，按标题定位卡片 → 菜单/复选删除 → 确认弹窗 → 重新拉取列表确认作品消失，结果 `{deleted,workId,title,checkedAt}`。当前支持抖音 / 快手 / 视频号，微博返回未适配提示。
 
 ## 平台键
 

@@ -17,7 +17,7 @@ else
 fi
 
 echo "==> Worker 侧冒烟（短信验证钩子 + 持久化浏览器档案）"
-"$ROOT/.venv/bin/python" -m py_compile worker/worker.py worker/declaration_patches.py worker/browser_profiles.py worker/douyin_sms.py worker/video_frames.py worker/progress.py worker/publish_status.py worker/works.py
+"$ROOT/.venv/bin/python" -m py_compile worker/worker.py worker/declaration_patches.py worker/browser_profiles.py worker/douyin_sms.py worker/video_frames.py worker/progress.py worker/publish_status.py
 "$ROOT/.venv/bin/python" scripts/worker_smoke.py
 
 echo "==> 构建 host 二进制（供 MCP 冒烟使用）"

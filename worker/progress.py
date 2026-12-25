@@ -3,7 +3,7 @@
 上游 social-auto-upload 的一次发布包含浏览器启动、打开页面、上传视频、填写信息、
 设置声明/封面、提交、等待平台接收等多个阶段；若只在开头和结尾上报，界面进度条会
 长时间停住然后大段跳动。本模块提供：
-- ProgressTracker：后台定时小步推进（受当前阶段上限约束），阶段事件到来时单调抬升；
+- ProgressTracker：后台每 0.25 秒小步推进（受当前阶段上限约束），阶段事件到来时单调抬升；
 - install_log_progress：挂到 loguru sink，把上游日志里的关键节点映射为阶段进度。
 """
 from __future__ import annotations
@@ -58,10 +58,10 @@ class ProgressTracker:
     async def _tick(self) -> None:
         try:
             while not self._stopped:
-                await asyncio.sleep(0.55)
+                await asyncio.sleep(0.25)
                 if self._value < self._ceiling:
                     remaining = self._ceiling - self._value
-                    step = max(0.8, remaining * 0.11)
+                    step = max(0.5, remaining * 0.07)
                     self._value = min(self._ceiling, self._value + step)
                     self._emit_value()
         except asyncio.CancelledError:

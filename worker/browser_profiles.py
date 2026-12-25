@@ -32,6 +32,49 @@ _WRAPPED = False
 _PRE_CLOSE_HOOKS: list[Any] = []
 _ACTIVE_CONTEXT: Any = None
 
+# 无头 Chromium 默认 UA 带 "HeadlessChrome/..."；视频号等平台页面会检测 HeadlessChrome
+# （页面内置反无头检测脚本），可能触发风控导致上传后的处理/封面步骤卡住。
+# 这里在保持无头运行的同时把 UA 伪装成普通 Chrome（JS 与网络请求头一致）。
+_UA_OVERRIDE_SCRIPT = r"""
+(() => {
+  try {
+    const clean = (u) => String(u || '').replace(/HeadlessChrome\//g, 'Chrome/');
+    for (const ctor of [self.Navigator, self.WorkerNavigator]) {
+      if (!ctor || !ctor.prototype) continue;
+      const orig = Object.getOwnPropertyDescriptor(ctor.prototype, 'userAgent');
+      if (orig && orig.get) {
+        Object.defineProperty(ctor.prototype, 'userAgent', {
+          configurable: true,
+          get() { return clean(orig.get.call(this)); },
+        });
+      }
+    }
+  } catch (e) {}
+})();
+"""
+
+
+async def _apply_clean_user_agent(context: Any, page: Any) -> None:
+    """给页面应用去除 HeadlessChrome 标记的 UA（CDP 同时改请求头与 navigator.userAgent）。"""
+    try:
+        ua = await page.evaluate("navigator.userAgent")
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(ua, str) or "HeadlessChrome" not in ua:
+        return
+    try:
+        cdp = await context.new_cdp_session(page)
+        await cdp.send("Network.setUserAgentOverride", {"userAgent": ua.replace("HeadlessChrome/", "Chrome/")})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _install_ua_cleanup(context: Any) -> None:
+    try:
+        await context.add_init_script(script=_UA_OVERRIDE_SCRIPT)
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def _log(message: str) -> None:
     print(f"[browser-profile] {message}", file=sys.stderr)
@@ -101,7 +144,7 @@ class _AsyncPlaywrightCM:
         return await self._inner.__aexit__(exc_type, exc, tb)
 
     async def start(self) -> "_PlaywrightProxy":
-        """兼容 `await async_playwright().start()` 的调用方式（works.py 等）。"""
+        """兼容 `await async_playwright().start()` 的调用方式。"""
         playwright = await self._inner.start()
         return _PlaywrightProxy(playwright, self._profile_dir, self._seed_file)
 
@@ -135,7 +178,9 @@ class _BrowserTypeProxy:
 
     async def launch_persistent_context(self, user_data_dir: Any, **kwargs: Any) -> Any:
         opts = _prefer_bundled_chromium(dict(kwargs))
-        return await self._inner.launch_persistent_context(user_data_dir, **opts)
+        context = await self._inner.launch_persistent_context(user_data_dir, **opts)
+        await _install_ua_cleanup(context)
+        return context
 
     def __getattr__(self, name: str) -> Any:
         # connect_over_cdp 等保持原样透传
@@ -151,6 +196,11 @@ class _PersistentContextProxy:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+    async def new_page(self, **kwargs: Any) -> Any:
+        page = await self._inner.new_page(**kwargs)
+        await _apply_clean_user_agent(self._inner, page)
+        return page
 
     async def close(self) -> None:
         if self._closed:
@@ -208,6 +258,7 @@ class _PersistentBrowserProxy:
         opts.pop("storage_state", None)
 
         context = await self._browser_type.launch_persistent_context(str(self._profile_dir), **opts)
+        await _install_ua_cleanup(context)
 
         try:
             await _seed_context(context, seed_path)

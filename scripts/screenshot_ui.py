@@ -6,7 +6,7 @@
     python scripts/screenshot_ui.py --out docs/screenshots --scale 1
 
 前置：已执行 scripts/build.sh（存在 dist/index.html 与 host 可执行文件用于读取 platform_list 元数据）。
-输出：publish-blockers.png / publish-account-entry.png / publish-ready.png / preset-editor.png / publish-submitted.png / tasks-status.png / task-detail-drawer.png / assets-works.png / assets-delete-confirm.png / settings-maintenance.png / publish-dark.png
+输出：publish-blockers.png / publish-account-entry.png / publish-ready.png / preset-editor.png / publish-submitted.png / tasks-status.png / task-detail-drawer.png / settings-maintenance.png / publish-dark.png / publish-light.png
 """
 from __future__ import annotations
 
@@ -316,9 +316,25 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
     initial_accounts = [a for a in all_accounts if a["platform"] in ("douyin", "tencent")]
     files = dict(files)
     files["/mock/travel.mp4"] = video_url
+    def _ps(state, label, checked_at, checks, history, source="title", raw=None):
+        return {
+            "state": state,
+            "label": label,
+            "source": source,
+            "raw": raw if raw is not None else [label],
+            "checkedAt": checked_at,
+            "checks": checks,
+            "history": [
+                {"state": st, "label": lb, "source": source, "checkedAt": tm}
+                for (st, lb, tm) in history
+            ],
+        }
+
     sample_tasks = [
+        # 发布任务 1：一次发布覆盖四平台（同 batchId），混合 已发布 / 审核中 / 处理中
         {
             "id": "task_dy_review",
+            "batchId": "ui_20261219_1002_vlog01",
             "platform": "douyin",
             "accountId": "acc_douyin_demo",
             "accountName": "douyin_19a5fd",
@@ -330,18 +346,10 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
             "result": {
                 "fake": False,
                 "platform": "douyin",
-                "publishStatus": {
-                    "state": "reviewing",
-                    "label": "审核中",
-                    "source": "title",
-                    "raw": ["审核中"],
-                    "checkedAt": "2026-12-19T10:02:00+08:00",
-                    "checks": 3,
-                    "history": [
-                        {"state": "submitted", "label": "已提交，待平台审核/发布", "source": "default", "checkedAt": "2026-12-19T10:00:00+08:00"},
-                        {"state": "reviewing", "label": "审核中", "source": "title", "checkedAt": "2026-12-19T10:02:00+08:00"},
-                    ],
-                },
+                "publishStatus": _ps(
+                    "reviewing", "审核中", "2026-12-19T10:02:00+08:00", 3,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-19T10:00:00+08:00"), ("reviewing", "审核中", "2026-12-19T10:02:00+08:00")],
+                ),
                 "logFile": "/mock/data/logs/task_task_dy_review.log",
             },
             "awaitingInput": None,
@@ -355,147 +363,251 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
         },
         {
             "id": "task_ks_pub",
+            "batchId": "ui_20261219_1002_vlog01",
             "platform": "kuaishou",
             "accountId": "acc_kuaishou_demo",
             "accountName": "kuaishou_66a8c2",
-            "title": "周末快手测试",
+            "title": "周末去看海｜治愈系海边 Vlog",
             "status": "success",
             "progress": 100,
             "message": "快手：平台状态「已发布」",
-            "payload": {"platform": "kuaishou", "title": "周末快手测试"},
+            "payload": {"platform": "kuaishou", "title": "周末去看海｜治愈系海边 Vlog"},
             "result": {
                 "fake": False,
                 "platform": "kuaishou",
-                "publishStatus": {
-                    "state": "published",
-                    "label": "已发布",
-                    "source": "title",
-                    "raw": ["已发布"],
-                    "checkedAt": "2026-12-19T09:20:00+08:00",
-                    "checks": 4,
-                    "history": [
-                        {"state": "reviewing", "label": "审核中", "source": "title", "checkedAt": "2026-12-19T09:05:00+08:00"},
-                        {"state": "published", "label": "已发布", "source": "title", "checkedAt": "2026-12-19T09:20:00+08:00"},
-                    ],
-                },
+                "publishStatus": _ps(
+                    "published", "已发布", "2026-12-19T10:05:00+08:00", 2,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-19T10:00:00+08:00"), ("reviewing", "审核中", "2026-12-19T10:01:00+08:00"), ("published", "已发布", "2026-12-19T10:05:00+08:00")],
+                ),
                 "logFile": "/mock/data/logs/task_task_ks_pub.log",
             },
             "awaitingInput": None,
             "publishState": "published",
-            "statusCheckedAt": "2026-12-19T09:20:00+08:00",
-            "statusChecks": 4,
-            "createdAt": "2026-12-19T09:00:00+08:00",
-            "updatedAt": "2026-12-19T09:20:00+08:00",
+            "statusCheckedAt": "2026-12-19T10:05:00+08:00",
+            "statusChecks": 2,
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-19T10:00:00+08:00",
+            "updatedAt": "2026-12-19T10:05:00+08:00",
         },
         {
-            "id": "task_wb",
-            "platform": "weibo",
-            "accountId": "acc_weibo_demo",
-            "accountName": "weibo_c8e9d1",
-            "title": "微博视频测试",
-            "status": "success",
-            "progress": 100,
-            "message": "微博 已提交（平台状态：处理中（转码/审核））",
-            "payload": {"platform": "weibo", "title": "微博视频测试"},
-            "result": {
-                "fake": False,
-                "platform": "weibo",
-                "publishStatus": {
-                    "state": "reviewing",
-                    "label": "处理中（转码/审核）",
-                    "source": "weibo_success",
-                    "raw": ["再发一条视频"],
-                    "checkedAt": "2026-12-19T08:03:00+08:00",
-                    "checks": 1,
-                    "history": [
-                        {"state": "reviewing", "label": "处理中（转码/审核）", "source": "weibo_success", "checkedAt": "2026-12-19T08:03:00+08:00"}
-                    ],
-                },
-                "logFile": "/mock/data/logs/task_task_wb.log",
-            },
-            "awaitingInput": None,
-            "publishState": "reviewing",
-            "statusCheckedAt": "2026-12-19T08:03:00+08:00",
-            "statusChecks": 1,
-            "createdAt": "2026-12-19T08:00:00+08:00",
-            "updatedAt": "2026-12-19T08:03:00+08:00",
-        },
-        {
-            "id": "task_tc_fail",
+            "id": "task_tc_review",
+            "batchId": "ui_20261219_1002_vlog01",
             "platform": "tencent",
             "accountId": "acc_tencent_demo",
             "accountName": "tencent_fb2a22",
-            "title": "视频号审核失败测试",
+            "title": "周末去看海｜治愈系海边 Vlog",
             "status": "success",
             "progress": 100,
-            "message": "视频号：平台状态「未通过」",
-            "payload": {"platform": "tencent", "title": "视频号审核失败测试"},
+            "message": "视频号 已提交（平台状态：审核中）",
+            "payload": {"platform": "tencent", "title": "周末去看海｜治愈系海边 Vlog", "isOriginal": True},
             "result": {
                 "fake": False,
                 "platform": "tencent",
-                "publishStatus": {
-                    "state": "failed",
-                    "label": "未通过",
-                    "source": "title",
-                    "raw": ["审核未通过"],
-                    "checkedAt": "2026-12-19T07:15:00+08:00",
-                    "checks": 2,
-                    "history": [
-                        {"state": "reviewing", "label": "审核中", "source": "title", "checkedAt": "2026-12-19T07:02:00+08:00"},
-                        {"state": "failed", "label": "未通过", "source": "title", "checkedAt": "2026-12-19T07:15:00+08:00"},
-                    ],
-                },
+                "publishStatus": _ps(
+                    "reviewing", "审核中", "2026-12-19T10:04:00+08:00", 2,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-19T10:00:00+08:00"), ("reviewing", "审核中", "2026-12-19T10:04:00+08:00")],
+                ),
+                "logFile": "/mock/data/logs/task_task_tc_review.log",
+            },
+            "awaitingInput": None,
+            "publishState": "reviewing",
+            "statusCheckedAt": "2026-12-19T10:04:00+08:00",
+            "statusChecks": 2,
+            "statusNextCheckAt": "2026-12-19T10:09:00+08:00",
+            "statusFailCount": 0,
+            "createdAt": "2026-12-19T10:00:00+08:00",
+            "updatedAt": "2026-12-19T10:04:00+08:00",
+        },
+        {
+            "id": "task_wb_review",
+            "batchId": "ui_20261219_1002_vlog01",
+            "platform": "weibo",
+            "accountId": "acc_weibo_demo",
+            "accountName": "weibo_c8e9d1",
+            "title": "周末去看海｜治愈系海边 Vlog",
+            "status": "success",
+            "progress": 100,
+            "message": "微博 已提交（平台状态：处理中（转码/审核））",
+            "payload": {"platform": "weibo", "title": "周末去看海｜治愈系海边 Vlog", "videoType": "原创"},
+            "result": {
+                "fake": False,
+                "platform": "weibo",
+                "publishStatus": _ps(
+                    "reviewing", "处理中（转码/审核）", "2026-12-19T10:03:00+08:00", 1,
+                    [("reviewing", "处理中（转码/审核）", "2026-12-19T10:03:00+08:00")],
+                    source="weibo_success", raw=["再发一条视频"],
+                ),
+                "logFile": "/mock/data/logs/task_task_wb_review.log",
+            },
+            "awaitingInput": None,
+            "publishState": "reviewing",
+            "statusCheckedAt": "2026-12-19T10:03:00+08:00",
+            "statusChecks": 1,
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-19T10:00:00+08:00",
+            "updatedAt": "2026-12-19T10:03:00+08:00",
+        },
+        # 发布任务 2：一平台已发布 + 一平台未通过（部分失败）
+        {
+            "id": "task_dy_sunset",
+            "batchId": "ui_20261218_1800_sunset02",
+            "platform": "douyin",
+            "accountId": "acc_douyin_demo",
+            "accountName": "douyin_19a5fd",
+            "title": "海边日落延时摄影",
+            "status": "success",
+            "progress": 100,
+            "message": "抖音：平台状态「已发布」",
+            "payload": {"platform": "douyin", "title": "海边日落延时摄影"},
+            "result": {
+                "fake": False,
+                "platform": "douyin",
+                "publishStatus": _ps(
+                    "published", "已发布", "2026-12-18T18:35:00+08:00", 4,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-18T18:00:00+08:00"), ("reviewing", "审核中", "2026-12-18T18:02:00+08:00"), ("published", "已发布", "2026-12-18T18:35:00+08:00")],
+                ),
+                "logFile": "/mock/data/logs/task_task_dy_sunset.log",
+            },
+            "awaitingInput": None,
+            "publishState": "published",
+            "statusCheckedAt": "2026-12-18T18:35:00+08:00",
+            "statusChecks": 4,
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-18T18:00:00+08:00",
+            "updatedAt": "2026-12-18T18:35:00+08:00",
+        },
+        {
+            "id": "task_tc_fail",
+            "batchId": "ui_20261218_1800_sunset02",
+            "platform": "tencent",
+            "accountId": "acc_tencent_demo",
+            "accountName": "tencent_fb2a22",
+            "title": "海边日落延时摄影",
+            "status": "success",
+            "progress": 100,
+            "message": "视频号：平台状态「未通过」",
+            "payload": {"platform": "tencent", "title": "海边日落延时摄影"},
+            "result": {
+                "fake": False,
+                "platform": "tencent",
+                "publishStatus": _ps(
+                    "failed", "未通过", "2026-12-18T18:15:00+08:00", 2,
+                    [("reviewing", "审核中", "2026-12-18T18:02:00+08:00"), ("failed", "未通过", "2026-12-18T18:15:00+08:00")],
+                    raw=["审核未通过"],
+                ),
                 "errorCode": "PLATFORM_REJECTED",
                 "logFile": "/mock/data/logs/task_task_tc_fail.log",
             },
             "awaitingInput": None,
             "publishState": "failed",
-            "statusCheckedAt": "2026-12-19T07:15:00+08:00",
+            "statusCheckedAt": "2026-12-18T18:15:00+08:00",
             "statusChecks": 2,
-            "createdAt": "2026-12-19T07:00:00+08:00",
-            "updatedAt": "2026-12-19T07:15:00+08:00",
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-18T18:00:00+08:00",
+            "updatedAt": "2026-12-18T18:15:00+08:00",
         },
-    ]
-    sample_works = [
+        # 发布任务 3：两平台全部已发布
         {
-            "workId": "7380011223344556677",
-            "title": "周末去看海｜治愈系海边 Vlog",
-            "publishTime": "2026-12-19 10:05",
-            "url": "https://www.douyin.com/video/7380011223344556677",
-            "coverUrl": files.get("/mock/cover-0-portrait.jpg", ""),
-            "workType": "video",
-            "status": "已发布",
-            "statusState": "published",
-        },
-        {
-            "workId": "7380011223344556688",
+            "id": "task_dy_night",
+            "batchId": "ui_20261217_2100_night03",
+            "platform": "douyin",
+            "accountId": "acc_douyin_demo",
+            "accountName": "douyin_19a5fd",
             "title": "城市夜景延时摄影合集",
-            "publishTime": "2026-12-18 21:30",
-            "url": "https://www.douyin.com/video/7380011223344556688",
-            "coverUrl": files.get("/mock/cover-1-portrait.jpg", ""),
-            "workType": "video",
-            "status": "审核中",
-            "statusState": "reviewing",
+            "status": "success",
+            "progress": 100,
+            "message": "抖音：平台状态「已发布」",
+            "payload": {"platform": "douyin", "title": "城市夜景延时摄影合集"},
+            "result": {
+                "fake": False,
+                "platform": "douyin",
+                "publishStatus": _ps(
+                    "published", "已发布", "2026-12-17T21:30:00+08:00", 4,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-17T21:00:00+08:00"), ("reviewing", "审核中", "2026-12-17T21:03:00+08:00"), ("published", "已发布", "2026-12-17T21:30:00+08:00")],
+                ),
+                "logFile": "/mock/data/logs/task_task_dy_night.log",
+            },
+            "awaitingInput": None,
+            "publishState": "published",
+            "statusCheckedAt": "2026-12-17T21:30:00+08:00",
+            "statusChecks": 4,
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-17T21:00:00+08:00",
+            "updatedAt": "2026-12-17T21:30:00+08:00",
         },
         {
-            "workId": "7380011223344556699",
-            "title": "海边日落延时摄影",
-            "publishTime": "2026-12-18 09:20",
-            "url": "https://www.douyin.com/video/7380011223344556699",
-            "coverUrl": files.get("/mock/cover-2-portrait.jpg", ""),
-            "workType": "video",
-            "status": "已发布",
-            "statusState": "published",
+            "id": "task_ks_night",
+            "batchId": "ui_20261217_2100_night03",
+            "platform": "kuaishou",
+            "accountId": "acc_kuaishou_demo",
+            "accountName": "kuaishou_66a8c2",
+            "title": "城市夜景延时摄影合集",
+            "status": "success",
+            "progress": 100,
+            "message": "快手：平台状态「已发布」",
+            "payload": {"platform": "kuaishou", "title": "城市夜景延时摄影合集"},
+            "result": {
+                "fake": False,
+                "platform": "kuaishou",
+                "publishStatus": _ps(
+                    "published", "已发布", "2026-12-17T21:25:00+08:00", 3,
+                    [("submitted", "已提交，待平台审核/发布", "2026-12-17T21:00:00+08:00"), ("reviewing", "审核中", "2026-12-17T21:02:00+08:00"), ("published", "已发布", "2026-12-17T21:25:00+08:00")],
+                ),
+                "logFile": "/mock/data/logs/task_task_ks_night.log",
+            },
+            "awaitingInput": None,
+            "publishState": "published",
+            "statusCheckedAt": "2026-12-17T21:25:00+08:00",
+            "statusChecks": 3,
+            "statusNextCheckAt": None,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-17T21:00:00+08:00",
+            "updatedAt": "2026-12-17T21:25:00+08:00",
+        },
+        # 发布任务 4：进行中（抖音发布中 60% / 视频号排队中）
+        {
+            "id": "task_dy_teaser",
+            "batchId": "ui_20261219_1030_teaser04",
+            "platform": "douyin",
+            "accountId": "acc_douyin_demo",
+            "accountName": "douyin_19a5fd",
+            "title": "新视频预告 · 剪辑花絮",
+            "status": "running",
+            "progress": 60,
+            "message": "正在填写标题与简介",
+            "payload": {"platform": "douyin", "title": "新视频预告 · 剪辑花絮"},
+            "result": None,
+            "awaitingInput": None,
+            "heartbeatAt": "2026-12-19T10:31:00+08:00",
+            "publishState": None,
+            "statusChecks": 0,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-19T10:30:00+08:00",
+            "updatedAt": "2026-12-19T10:31:00+08:00",
         },
         {
-            "workId": "7380011223344556700",
-            "title": "",
-            "publishTime": "2026-12-17 18:40",
-            "url": "https://www.douyin.com/video/7380011223344556700",
-            "coverUrl": files.get("/mock/cover-3-portrait.jpg", ""),
-            "workType": "video",
-            "status": "已发布",
-            "statusState": "published",
+            "id": "task_tc_teaser",
+            "batchId": "ui_20261219_1030_teaser04",
+            "platform": "tencent",
+            "accountId": "acc_tencent_demo",
+            "accountName": "tencent_fb2a22",
+            "title": "新视频预告 · 剪辑花絮",
+            "status": "queued",
+            "progress": 0,
+            "message": "排队中",
+            "payload": {"platform": "tencent", "title": "新视频预告 · 剪辑花絮"},
+            "result": None,
+            "awaitingInput": None,
+            "publishState": None,
+            "statusChecks": 0,
+            "statusFailCount": 0,
+            "createdAt": "2026-12-19T10:30:00+08:00",
+            "updatedAt": "2026-12-19T10:30:00+08:00",
         },
     ]
     payload = {
@@ -507,7 +619,6 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
         "analysis": analysis,
         "overrides": {"original": {}, "repost": {}, "ai": {}},
         "tasks": sample_tasks,
-        "works": sample_works,
         "backups": [
             {
                 "name": "app_backup_20261220_103000_demo.db",
@@ -580,8 +691,6 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
           }}
           case 'task_list':
           case 'history_list': return ok(MOCK.tasks);
-          case 'works_list': return ok(MOCK.works);
-          case 'work_delete': return ok(null);
           case 'task_auto_refresh_once': return ok(null);
           case 'task_log_tail': return ok('[mock] 发布任务日志尾部示例\\n[2026-12-19T10:00:00+08:00] task=douyin publish start\\n[progress] 26 正在打开抖音发布页并准备上传\\n[progress] 60 正在填写标题与简介\\n[progress] 84 正在提交发布\\n[result] ok=true message=抖音已提交（平台状态：审核中）');
           case 'open_data_subdir': return ok('/mock/data/' + args.kind);
@@ -618,7 +727,7 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
           case 'video_analyze': return ok(MOCK.analysis);
           case 'publish_submit':
             state.submitted = (args.request && args.request.items ? args.request.items.length : 0) || 4;
-            return ok({{ taskIds: Array.from({{ length: state.submitted }}, (_, i) => 'task_mock_' + (i + 1)) }});
+            return ok({{ batchId: (args.request && args.request.requestId) || 'pub_mock_submit_001', taskIds: Array.from({{ length: state.submitted }}, (_, i) => 'task_mock_' + (i + 1)) }});
           case 'login_cancel': return ok(null);
           default:
             console.warn('[mock] unhandled invoke', cmd, args);
@@ -725,21 +834,6 @@ def main() -> int:
             page.screenshot(path=str(out_dir / "publish-submitted.png"))
             print("saved", out_dir / "publish-submitted.png")
 
-            # 4.5) 作品资产：封面缩略图列表 + 删除二次确认
-            page.wait_for_timeout(3400)
-            page.locator(".nav-item", has_text="作品资产").click()
-            page.wait_for_selector(".work-row", timeout=5000)
-            page.wait_for_timeout(500)
-            page.screenshot(path=str(out_dir / "assets-works.png"))
-            print("saved", out_dir / "assets-works.png")
-            page.locator(".work-row .work-actions button", has_text="撤销并删除").first.click()
-            page.wait_for_selector(".confirm-modal", timeout=5000)
-            page.wait_for_timeout(250)
-            page.screenshot(path=str(out_dir / "assets-delete-confirm.png"))
-            print("saved", out_dir / "assets-delete-confirm.png")
-            page.locator(".confirm-modal .btn-ghost", has_text="取消").click()
-            page.wait_for_timeout(200)
-
             # 5) 任务中心：平台审核状态回显、时间线、筛选与错误码/日志路径
             page.wait_for_timeout(3400)
             page.locator(".nav-item", has_text="任务与审核").click()
@@ -785,6 +879,23 @@ def main() -> int:
             dark_page.screenshot(path=str(out_dir / "publish-dark.png"))
             print("saved", out_dir / "publish-dark.png")
             dark_ctx.close()
+
+            # 7) 浅色主题（localStorage vp_theme=light，设置页「界面主题」）
+            light_ctx = browser.new_context(
+                viewport={"width": args.width, "height": args.height},
+                device_scale_factor=args.scale,
+                locale="zh-CN",
+                color_scheme="light",
+            )
+            light_ctx.add_init_script(script=init_script)
+            light_ctx.add_init_script(script="try{localStorage.setItem('vp_theme','light')}catch(e){}")
+            light_page = light_ctx.new_page()
+            light_page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+            light_page.wait_for_selector(".preset-card", timeout=15000)
+            light_page.wait_for_timeout(700)
+            light_page.screenshot(path=str(out_dir / "publish-light.png"))
+            print("saved", out_dir / "publish-light.png")
+            light_ctx.close()
             browser.close()
         return 0
     finally:

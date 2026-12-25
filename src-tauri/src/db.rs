@@ -478,7 +478,7 @@ pub fn update_task_publish_summary(
 
 pub fn find_due_status_task(conn: &Connection, now_iso: &str) -> AppResult<Option<Task>> {
     let sql = format!(
-        "SELECT {TASK_COLS} FROM tasks WHERE status = 'success' AND platform IN ('douyin', 'kuaishou', 'tencent') AND TRIM(title) <> '' AND publish_state IN ('reviewing', 'submitted', 'unknown') AND status_checks <= 14 AND (status_next_check_at IS NULL OR status_next_check_at = '' OR status_next_check_at <= ?1) AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = tasks.account_id AND a.status = 'invalid') AND NOT EXISTS (SELECT 1 FROM tasks r WHERE r.status IN ('queued', 'running')) ORDER BY CASE WHEN status_next_check_at IS NULL OR status_next_check_at = '' THEN 0 ELSE 1 END, status_next_check_at ASC, updated_at ASC LIMIT 1"
+        "SELECT {TASK_COLS} FROM tasks WHERE status = 'success' AND platform IN ('douyin', 'kuaishou', 'tencent') AND publish_state IN ('reviewing', 'submitted', 'unknown') AND status_checks <= 14 AND (status_next_check_at IS NULL OR status_next_check_at = '' OR status_next_check_at <= ?1) AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = tasks.account_id AND a.status = 'invalid') AND NOT EXISTS (SELECT 1 FROM tasks r WHERE r.status IN ('queued', 'running')) ORDER BY CASE WHEN status_next_check_at IS NULL OR status_next_check_at = '' THEN 0 ELSE 1 END, status_next_check_at ASC, updated_at ASC LIMIT 1"
     );
     Ok(conn.query_row(&sql, params![now_iso], row_to_task).optional()?)
 }
@@ -745,6 +745,16 @@ mod tests {
         update_task(&conn, &running.id, Some("running"), Some(10), Some("运行"), None).unwrap();
         assert!(find_due_status_task(&conn, now).unwrap().is_none());
         update_task(&conn, &running.id, Some("success"), Some(100), Some("完成"), None).unwrap();
+
+        // 无标题作品同样进入自动回查调度（先把上一条到期任务推到稍后，便于断言选中最新无标题任务）
+        update_task_publish_summary(&conn, &due.id, None, None, 2, Some("2026-12-20T02:00:00+08:00"), 0).unwrap();
+        let untitled = create_task(&conn, "kuaishou", "acc_2", "ks", "", "{}").unwrap();
+        update_task(&conn, &untitled.id, Some("success"), Some(100), Some("完成"), Some(r#"{"publishStatus":{"state":"reviewing"}}"#)).unwrap();
+        update_task_publish_summary(&conn, &untitled.id, Some("reviewing"), Some("2026-12-20T00:00:00+08:00"), 1, Some("2026-12-20T00:00:00+08:00"), 0).unwrap();
+        let picked_untitled = find_due_status_task(&conn, now).unwrap().unwrap();
+        assert_eq!(picked_untitled.id, untitled.id);
+        assert!(picked_untitled.title.is_empty());
+        conn.execute("DELETE FROM tasks WHERE id = ?1", params![untitled.id]).unwrap();
 
         // 历史清理：只保留最近 keep 条已结束任务
         for i in 0..5 {

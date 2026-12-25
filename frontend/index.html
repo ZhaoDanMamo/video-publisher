@@ -4,6 +4,21 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>融媒发布台</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("vp_theme") || "dark";
+          var light =
+            pref === "light" ||
+            (pref === "auto" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: light)").matches);
+          document.documentElement.dataset.theme = light ? "light" : "dark";
+        } catch (e) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
     <link data-trunk rel="copy-dir" href="fonts" />
     <link data-trunk rel="css" href="fontface.css" />
     <link data-trunk rel="css" href="styles.css" />

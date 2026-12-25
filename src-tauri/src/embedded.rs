@@ -570,7 +570,12 @@ unsafe fn build_ns_cookie(c: &StoredCookie) -> Option<Retained<NSHTTPCookie>> {
             &[&name, &value, &path, &domain, version],
         );
     props.insert(NSHTTPCookieSecure, if c.secure { bool_true } else { bool_false });
-    props.insert(ns_string!("HttpOnly"), if c.http_only { bool_true } else { bool_false });
+    // NSHTTPCookie 只要出现 HttpOnly 键就会把 Cookie 标记为 HttpOnly（即使值为 "FALSE"）：
+    // HttpOnly Cookie 对页面脚本不可见，而视频号助手前端会用 document.cookie 判定登录态，
+    // 误标后访问 /platform 会被重定向回 /login.html。因此仅在确实为 HttpOnly 时才写入该属性。
+    if c.http_only {
+        props.insert(ns_string!("HttpOnly"), bool_true);
+    }
     if c.expires > 0.0 {
         let dt = NSDate::dateWithTimeIntervalSince1970(c.expires);
         props.insert(NSHTTPCookieExpires, &*dt);
@@ -581,6 +586,10 @@ unsafe fn build_ns_cookie(c: &StoredCookie) -> Option<Retained<NSHTTPCookie>> {
         }
         Some(SameSite::Strict) => {
             props.insert(NSHTTPCookieSameSitePolicy, NSHTTPCookieSameSiteStrict);
+        }
+        // 视频号等平台的登录 Cookie 为 SameSite=None; Secure：原样注入，避免丢失属性。
+        Some(SameSite::None) if c.secure => {
+            props.insert(NSHTTPCookieSameSitePolicy, ns_string!("None"));
         }
         _ => {}
     }
@@ -711,10 +720,22 @@ fn eval_bool_script(webview: &Webview, script: &str, timeout: Duration) -> Optio
 
 /// 平台登录页/登录弹层 DOM 标记（防止旧 Cookie 仍存在但服务端已失效时误判为已登录）。
 fn probe_login_prompt(webview: &Webview, platform: &str) -> bool {
+    // 视频号登录页有「登录视频号助手 / 微信快捷登录」面板；已登录的 /platform 页面里
+    // 可能残留隐藏或离屏的二维码节点（.qrcode-wrap / img.qrcode），用通用二维码选择器
+    // 容易误判成未登录导致登录成功却永不保存登录态。这里以登录页独有可见文案 + 登录容器为准。
+    if platform == "tencent" {
+        let script = r#"(() => { try {
+            const visible = (el) => { const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return false; const cs = getComputedStyle(el); return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05; };
+            const text = (document.body && document.body.innerText) || '';
+            for (const hint of ['登录视频号助手', '微信快捷登录', '使用其他头像、昵称或账号', '请使用微信扫码登录']) { if (text.includes(hint)) return true; }
+            for (const el of document.querySelectorAll('.login-view, .login-qrcode-wrap, iframe[src*="open.weixin.qq.com/connect/qrconnect"], iframe[src*="qrconnect"]')) { if (visible(el)) return true; }
+            return false;
+        } catch (e) { return false; } })()"#;
+        return eval_bool_script(webview, script, Duration::from_millis(700)).unwrap_or(false);
+    }
     let selector = match platform {
         "douyin" => "#douyin_login_comp_scan_title, #douyin_login_comp_mobile_title",
         "kuaishou" => "main#login-form, a.login, .platform-switch-tips",
-        "tencent" => ".login-qrcode-wrap, .qrcode-wrap, img.qrcode, .login-view, iframe[src*=\"open.weixin.qq.com/connect/qrconnect\"], iframe[src*=\"qrconnect\"]",
         _ => return false,
     };
     let selector_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
@@ -1528,6 +1549,44 @@ mod tests {
             &wb_guest
         ));
         assert!(is_logged_in("weibo", "https://weibo.com/", &wb_guest));
+    }
+
+    #[test]
+    fn cookies_from_state_preserve_leading_dot_and_flags() {
+        let state = json!({
+            "cookies": [{
+                "name": "sessionid", "value": "v", "domain": "channels.weixin.qq.com",
+                "path": "/", "expires": 1900000000.0, "httpOnly": false,
+                "secure": true, "sameSite": "None"
+            }]
+        });
+        let stored = cookies_from_state(&state);
+        assert_eq!(stored.len(), 1);
+        assert!(!stored[0].http_only);
+        assert!(stored[0].secure);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ns_cookie_http_only_only_when_true() {
+        let base = StoredCookie {
+            name: "sessionid".into(),
+            value: "v".into(),
+            domain: "channels.weixin.qq.com".into(),
+            path: "/".into(),
+            expires: 1900000000.0,
+            http_only: false,
+            secure: true,
+            same_site: Some("None".into()),
+        };
+        let plain = unsafe { build_ns_cookie(&base) }.expect("cookie should build");
+        assert!(!plain.isHTTPOnly(), "非 HttpOnly Cookie 不能被误标为 HttpOnly");
+        assert!(plain.isSecure());
+        assert_eq!(plain.name().to_string(), "sessionid");
+        assert_eq!(plain.domain().to_string(), "channels.weixin.qq.com");
+        let marked = StoredCookie { http_only: true, ..base };
+        let hidden = unsafe { build_ns_cookie(&marked) }.expect("cookie should build");
+        assert!(hidden.isHTTPOnly());
     }
 
     #[test]
