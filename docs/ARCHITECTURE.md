@@ -102,6 +102,13 @@
     - 日志/详情：`Core::task_log_tail` 校验任务 ID 字符、从 `logs/task_<id>.log` 取末尾 64KB 并按最多 200 行返回（过长前缀提示「仅显示日志尾部」）；Tauri 命令 `task_log_tail` 供前端任务详情抽屉展示并刷新日志；抽屉另展示 publishStatus 时间线、心跳/下次回查/批次、errorCode/失败现场、payload/result JSON，支持 Escape/遮罩关闭。
 20. **Windows x64 交叉打包**：`scripts/package-windows.sh` 在 macOS 通过 OrbStack Docker（`rust:latest` + `cargo-xwin`，`--platform linux/amd64`，`CARGO_BUILD_JOBS=1` 防 OOM）交叉编译 release `video-publisher.exe`（PE32+ x86-64）；Windows Python 来自 python-build-standalone `cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only.tar.gz`；依赖由 `uv pip install --python-platform x86_64-pc-windows-msvc --python-version 3.12 --target` 解析 win_amd64 wheels；Chromium 使用 Playwright CFT 145.0.7632.6 `chrome-win64.zip` + `chrome-headless-shell-win64.zip`，解压为 `resources/browser/chromium-1208` / `chromium_headless_shell-1208` 并写 `INSTALLATION_COMPLETE/DEPENDENCIES_VALIDATED`。`scripts/windows-installer.nsi` 通过 Debian `nsis` 编译为按用户安装的 setup exe（`$LOCALAPPDATA\Programs\VideoPublisher`）。Windows 运行适配：`WorkerConfig` 查找 `exe/resources/{worker,runtime/python,browser}` 并注入 `PYTHONPATH`；`default_data_dir` 使用 `%APPDATA%\com.videopublisher.app`；`terminate_process_group` 用 `taskkill /PID /T /F`；子进程 `creation_flags(CREATE_NO_WINDOW)`；`keyring` 启用 `windows-native`。
 
+21. **夜间播控台界面重构（当前实现；此前纸质台 / Liquid Glass 等为历史方案）**：
+    - 外壳：`App` 的全局左侧栏替换为横向顶部 `.masthead`（品牌、五个主导航项、运行模式与本地加密提示），`.topbar` 以大字号页面标题和 `01 / 05` 场记页码承担页面身份；`.content` 仍为统一滚动区，账号矩阵页用 `.app-shell.view-accounts` 固定工作区高度，避免子 WebView 与页面滚动错位。
+    - 发布中心：提交区 `.publish-dock` 从视口底部 fixed 悬浮层改为 `.content` 顶部的 sticky 播出状态带；`.publish-grid` 为 `76px minmax(0,1fr) minmax(388px,460px)` 三栏——左侧 `.rundown-rail` 用 01/02/03 步骤索引跳转，中央 `.col-left` 把「视频素材 / 文案与时间」合成一张连续 `.sheet` 工作纸，右栏 `.col-right` 先置紧凑 `.preset-card`（声明方案），再接 `.platform-studio`（2×2 四路「播出通道」+ 平台设置）。≤1280px 收起索引，≤900px 改单列。
+    - 其它页面：作品资产改为 `.asset-browser` 左平台索引 + 右侧 2 列作品列表；任务页将标签/筛选合并为 `.task-command`，四格统计连成一条 `.task-stats` 数字账本，任务卡用序号 + 细线时间轴；设置页改为非对称 `.settings-grid`（运行模式通栏、数据维护跨两行、Worker/本机/关于在右侧、MCP 横跨左栏）；账号矩阵平台列表加 `01–04` 序号并保持左侧索引 + 右侧内嵌浏览器。
+    - 视觉系统：`styles.css` 全量重写为固定深色「夜间播控台」——深石墨中性色阶、冷白文字、单一信号橙 `#ff6042`、6–18px 同心圆角、细 hairline、带场记编号的区块与 `.rundown-step` 步骤索引；无背景渐变、彩色发光、磨砂玻璃或循环装饰动画。`frontend/fonts/` 打包 Noto Sans SC 可变字体（`fontface.css` 101 个 unicode-range 分片），由 `index.html` 经 Trunk copy 到 `/fonts/`，不依赖外网或系统字体。
+    - 响应式与验证：截图回归按 1400×880 与 1120×720 两档检查布局（文档截图仍为 1400×880）；`scripts/screenshot_ui.py` 的 `.preset-card`、`.nav-item`、`.rail-item`、`.rail-count.ready` 等状态钩子保持兼容，截图脚本继续生成 `docs/screenshots/` 的 11 张图。`publish-dark.png` 为同一固定主题的回归快照；`prefers-reduced-motion` / `:focus-visible` / `Escape` 关闭弹窗与抽屉仍有效。
+
 ## 平台映射
 
 | 业务平台 | 平台键 | 上游模块 | 定时 | 标题上限 | 封面 | 声明 / 标注 |

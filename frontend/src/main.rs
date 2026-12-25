@@ -902,17 +902,16 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <div class="app-shell">
-            <aside class="sidebar">
+        <div class="app-shell" class:view-accounts=move || view.get() == View::Accounts>
+            <header class="masthead">
                 <div class="brand">
-                    <div class="brand-logo"><Icon name="spark"/></div>
+                    <div class="brand-logo"><Icon name="video"/></div>
                     <div class="brand-text">
                         <div class="brand-name">"融媒发布台"</div>
-                        <div class="brand-sub">"MediaFlow Studio"</div>
+                        <div class="brand-sub">"四平台视频发布工作台"</div>
                     </div>
                 </div>
-                <div class="nav-caption">"工作台"</div>
-                <nav class="nav">
+                <nav class="nav" aria-label="主要功能">
                     <button class="nav-item" class:active=move || view.get() == View::Publish on:click=move |_| view.set(View::Publish)>
                         <span class="nav-ico"><Icon name="rocket"/></span>
                         <span class="nav-text">"发布中心"</span>
@@ -942,22 +941,17 @@ fn App() -> impl IntoView {
                         <span class="nav-text">"系统设置"</span>
                     </button>
                 </nav>
-                <div class="sidebar-foot">
-                    <div class="mode-card" class:fake=move || ctx.settings.get().fake_mode>
-                        <div class="mode-card-head">
-                            <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
-                            <span>{move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}</span>
-                        </div>
-                        <div class="mode-card-sub">
-                            {move || if ctx.settings.get().fake_mode { "本地模拟 · 不访问平台" } else { "Chromium 自动化 · 四平台分发" }}
-                        </div>
+                <div class="masthead-side">
+                    <div class="mode-chip" class:fake=move || ctx.settings.get().fake_mode>
+                        <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
+                        <span>{move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}</span>
                     </div>
                     <div class="foot-note">
                         <Icon name="shield"/>
-                        <span>"数据仅保存在本机 · Cookie 加密"</span>
+                        <span>"本机运行 · Cookie 加密"</span>
                     </div>
                 </div>
-            </aside>
+            </header>
             <main class="main">
                 <header class="topbar">
                     <div class="topbar-left">
@@ -965,10 +959,16 @@ fn App() -> impl IntoView {
                         <div class="topbar-sub">{page_sub}</div>
                     </div>
                     <div class="topbar-right">
-                        <div class="mode-chip" class:fake=move || ctx.settings.get().fake_mode>
-                            <span class="status-dot" class:fake=move || ctx.settings.get().fake_mode></span>
-                            <span>{move || if ctx.settings.get().fake_mode { "演练模式" } else { "真实模式" }}</span>
-                        </div>
+                        <span class="topbar-index">
+                            {move || match view.get() {
+                                View::Publish => "01",
+                                View::Assets => "02",
+                                View::Accounts => "03",
+                                View::Tasks => "04",
+                                View::Settings => "05",
+                            }}
+                        </span>
+                        <span class="topbar-index-total">"/ 05"</span>
                     </div>
                 </header>
                 <section class="content">
@@ -2404,408 +2404,6 @@ fn PublishView() -> impl IntoView {
                     None
                 }
             }}
-            <section class="card preset-card">
-                <div class="preset-head preset-head-row">
-                    <div class="preset-heading">
-                        <div class="card-title preset-title">"作品类型一键套用"</div>
-                        <div class="preset-desc">"一键同步四平台声明，套用后仍可在右侧单独调整"</div>
-                    </div>
-                    <span class="preset-save-hint">
-                        <Icon name="shield"/>
-                        "自定义映射自动保存"
-                    </span>
-                </div>
-                <div class="preset-grid">
-                    <div class="preset-item preset-original">
-                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Original)>
-                            <span class="preset-ico">"原"</span>
-                            <span class="preset-text">
-                                <b>
-                                    "原创"
-                                    <span class=move || if ctx.preset_overrides.get().original.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
-                                        {move || if ctx.preset_overrides.get().original.is_empty() { "默认" } else { "已自定义" }}
-                                    </span>
-                                </b>
-                                <small>"套用原创声明设置"</small>
-                            </span>
-                        </button>
-                        <div class="preset-item-foot">
-                            <button
-                                type="button"
-                                class="link-btn preset-edit-btn"
-                                on:click=move |_| open_preset_editor(PresetKind::Original)
-                            >"自定义"</button>
-                        </div>
-                    </div>
-                    <div class="preset-item preset-repost">
-                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Repost)>
-                            <span class="preset-ico">"转"</span>
-                            <span class="preset-text">
-                                <b>
-                                    "转载"
-                                    <span class=move || if ctx.preset_overrides.get().repost.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
-                                        {move || if ctx.preset_overrides.get().repost.is_empty() { "默认" } else { "已自定义" }}
-                                    </span>
-                                </b>
-                                <small>"套用转载声明设置"</small>
-                            </span>
-                        </button>
-                        <div class="preset-item-foot">
-                            <button
-                                type="button"
-                                class="link-btn preset-edit-btn"
-                                on:click=move |_| open_preset_editor(PresetKind::Repost)
-                            >"自定义"</button>
-                        </div>
-                    </div>
-                    <div class="preset-item preset-ai">
-                        <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Ai)>
-                            <span class="preset-ico">"AI"</span>
-                            <span class="preset-text">
-                                <b>
-                                    "AI 生成"
-                                    <span class=move || if ctx.preset_overrides.get().ai.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
-                                        {move || if ctx.preset_overrides.get().ai.is_empty() { "默认" } else { "已自定义" }}
-                                    </span>
-                                </b>
-                                <small>"套用 AI 生成标注设置"</small>
-                            </span>
-                        </button>
-                        <div class="preset-item-foot">
-                            <button
-                                type="button"
-                                class="link-btn preset-edit-btn"
-                                on:click=move |_| open_preset_editor(PresetKind::Ai)
-                            >"自定义"</button>
-                        </div>
-                    </div>
-                </div>
-            </section>
-            <div class="publish-grid">
-                <div class="col-left">
-                    <section class="card">
-                        <div class="card-head">
-                            <div>
-                                <div class="card-title">"视频素材"</div>
-                                <div class="card-subtitle">"支持 mp4 / mov，选择后自动预览并抓取封面候选帧"</div>
-                            </div>
-                        </div>
-                        <div class="video-pick" class:has-file=move || !video_path.get().is_empty()>
-                            <div class="video-pick-icon"><Icon name="video"/></div>
-                            <div class="video-pick-body">
-                                <div class="video-pick-name">
-                                    {move || {
-                                        let p = video_path.get();
-                                        if p.is_empty() { "尚未选择视频文件".to_string() } else { file_name(&p) }
-                                    }}
-                                </div>
-                                <div class="video-pick-path">
-                                    {move || {
-                                        let p = video_path.get();
-                                        if p.is_empty() { "点击右侧按钮选择本地视频（mp4 / mov），选择后自动分析".to_string() } else { p }
-                                    }}
-                                </div>
-                            </div>
-                            <button class="btn btn-ghost" disabled=move || video_analyzing.get() on:click=pick_video>
-                                <Icon name="upload"/>
-                                {move || {
-                                    if video_analyzing.get() {
-                                        "分析中…".to_string()
-                                    } else if video_path.get().is_empty() {
-                                        "选择视频".to_string()
-                                    } else {
-                                        "更换视频".to_string()
-                                    }
-                                }}
-                            </button>
-                        </div>
-                        {move || {
-                            let p = video_path.get();
-                            if p.is_empty() {
-                                return None;
-                            }
-                            let src = convert_file_src(&p);
-                            let poster = video_analysis
-                                .get()
-                                .and_then(|a| a.poster)
-                                .unwrap_or_default();
-                            Some(view! {
-                                <div class="video-preview-wrap">
-                                    <video
-                                        class="video-preview"
-                                        controls=true
-                                        preload="metadata"
-                                        playsinline=true
-                                        src=src
-                                        poster=poster
-                                    ></video>
-                                    <div class="video-preview-meta">
-                                        {move || {
-                                            if video_analyzing.get() {
-                                                view! {
-                                                    <div class="video-meta-row analyzing">
-                                                        <span class="mini-spinner"></span>
-                                                        <span>"正在分析视频并自动抓取封面帧…"</span>
-                                                    </div>
-                                                }.into_any()
-                                            } else if let Some(info) = video_analysis.get() {
-                                                view! {
-                                                    <div class="video-meta-row">
-                                                        <span>{format!(
-                                                            "时长 {:.1}s · {}×{} · {:.0} fps",
-                                                            info.duration, info.width, info.height, info.fps
-                                                        )}</span>
-                                                        <span class="video-meta-ok">{format!(
-                                                            "已自动抓取 {} 张候选封面帧，可在右侧直接点选更换首图",
-                                                            info.frames.len()
-                                                        )}</span>
-                                                    </div>
-                                                }.into_any()
-                                            } else {
-                                                let err = video_error.get();
-                                                if err.is_empty() {
-                                                    view! { <div class="video-meta-row">"等待分析视频…"</div> }.into_any()
-                                                } else {
-                                                    view! {
-                                                        <div class="video-meta-row error">
-                                                            <span>{format!("自动抓取封面失败：{err}")}</span>
-                                                        </div>
-                                                    }.into_any()
-                                                }
-                                            }
-                                        }}
-                                    </div>
-                                </div>
-                            })
-                        }}
-                    </section>
-
-                    <section class="card">
-                        <div class="card-head">
-                            <div>
-                                <div class="card-title">"视频信息"</div>
-                                <div class="card-subtitle">"作为默认标题与简介，各平台可在右侧单独覆盖"</div>
-                            </div>
-                        </div>
-                        <div class="field">
-                            <div class="field-label">
-                                <span>"视频标题"<span class="optional">"（选填）"</span></span>
-                                <span class="field-hint">{move || format!("{}/30", title.get().chars().count())}</span>
-                            </div>
-                            <input
-                                class="input"
-                                type="text"
-                                placeholder="视频默认标题（选填，抖音、微博最多 30 字；各平台可单独覆盖）"
-                                prop:value=move || title.get()
-                                on:input=move |ev| title.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <div class="field-label">
-                                <span>"视频简介"</span>
-                                <span class="field-hint">{move || format!("{}/1000", desc.get().chars().count())}</span>
-                            </div>
-                            <textarea
-                                class="textarea desc-area"
-                                placeholder="补充视频默认简介（可选）；各平台可在右侧填写独立视频简介覆盖"
-                                prop:value=move || desc.get()
-                                on:input=move |ev| desc.set(event_target_value(&ev))
-                            ></textarea>
-                        </div>
-                        <div class="field">
-                            <div class="field-label">
-                                <span>"话题标签"</span>
-                                <span class="field-hint">{move || format!("{}/9", tags.get().len())}</span>
-                            </div>
-                            <div class="tag-list">
-                                <For
-                                    each={move || tags.get()}
-                                    key=|t| t.clone()
-                                    children={move |t| {
-                                        let t_remove = t.clone();
-                                        view! {
-                                            <span class="tag-chip">
-                                                <span>{format!("#{}", t)}</span>
-                                                <button
-                                                    type="button"
-                                                    class="tag-remove"
-                                                    title="移除标签"
-                                                    on:click=move |_| {
-                                                        tags.update(|list| list.retain(|x| x != &t_remove));
-                                                    }
-                                                >"×"</button>
-                                            </span>
-                                        }
-                                    }}
-                                />
-                            </div>
-                            <div class="tag-input-row">
-                                <input
-                                    class="input"
-                                    type="text"
-                                    placeholder="输入话题后按 Enter 或点击添加（空格 / 逗号可一次添加多个，不带 #）"
-                                    prop:value=move || tag_input.get()
-                                    on:input=move |ev| tag_input.set(event_target_value(&ev))
-                                    on:keydown=move |ev| {
-                                        if ev.key() == "Enter" {
-                                            ev.prevent_default();
-                                            add_tags_action();
-                                        }
-                                    }
-                                />
-                                <button class="btn btn-ghost" on:click=add_tags>"添加"</button>
-                            </div>
-                            <div class="rmb-hint">"话题标签最多 9 个，会作为平台话题提交；重复标签自动忽略。"</div>
-                        </div>
-                        <div class="field schedule-field" id="schedule-field">
-                            <label class="check-wrap small">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=move || schedule_enabled.get()
-                                    on:change=move |ev| schedule_enabled.set(event_target_checked(&ev))
-                                />
-                                <span>"定时发布（微博暂不支持，将立即发布）"</span>
-                            </label>
-                            <input
-                                class="input"
-                                type="datetime-local"
-                                prop:disabled=move || !schedule_enabled.get()
-                                prop:value=move || schedule.get()
-                                on:input=move |ev| schedule.set(event_target_value(&ev))
-                            />
-                            <div class="schedule-presets">
-                                <span class="schedule-preset-label">"快捷时间"</span>
-                                <button
-                                    type="button"
-                                    class="chip-btn"
-                                    on:click=move |_| {
-                                        schedule.set(schedule_one_hour_later());
-                                        schedule_enabled.set(true);
-                                    }
-                                >"1 小时后"</button>
-                                <button
-                                    type="button"
-                                    class="chip-btn"
-                                    on:click=move |_| {
-                                        schedule.set(schedule_next_hour(20));
-                                        schedule_enabled.set(true);
-                                    }
-                                >{next_evening_label}</button>
-                                <button
-                                    type="button"
-                                    class="chip-btn"
-                                    on:click=move |_| {
-                                        schedule.set(schedule_at_next(1, 10));
-                                        schedule_enabled.set(true);
-                                    }
-                                >"明天 10:00"</button>
-                                <button
-                                    type="button"
-                                    class="chip-btn ghost"
-                                    on:click=move |_| schedule.set(String::new())
-                                >"清空"</button>
-                            </div>
-                        </div>
-                    </section>
-                </div>
-
-                <div class="col-right">
-                    <section class="card sticky-card platform-studio" id="platform-studio">
-                        <div class="studio-head">
-                            <div>
-                                <div class="card-kicker">"PLATFORM SETTINGS"</div>
-                                <div class="studio-title">"发布设置"</div>
-                            </div>
-                            <div class="studio-sub">
-                                {move || format!(
-                                    "已选 {}/{} 平台 · 点击图标切换设置",
-                                    selected_count(),
-                                    ctx.platforms.get().len()
-                                )}
-                            </div>
-                        </div>
-                        <div class="studio-main">
-                            <div class="studio-rail">
-                                <For
-                                    each={move || ctx.platforms.get()}
-                                    key=|p| p.id.clone()
-                                    children={move |p| {
-                                        let pid_active = p.id.clone();
-                                        let pid_click = p.id.clone();
-                                        let pid_missing = p.id.clone();
-                                        let pid_status_cls = p.id.clone();
-                                        let pid_status_txt = p.id.clone();
-                                        let pid_value = p.id.clone();
-                                        let selected = match p.id.as_str() {
-                                            "douyin" => sel_douyin,
-                                            "kuaishou" => sel_kuaishou,
-                                            "tencent" => sel_tencent,
-                                            _ => sel_weibo,
-                                        };
-                                        view! {
-                                            <div
-                                                class="rail-item"
-                                                class:active=move || active_platform.get() == pid_active
-                                                class:missing=move || !ctx.accounts.get().iter().any(|a| a.platform == pid_missing && a.has_cookie && a.status != "invalid")
-                                                on:click=move |_| active_platform.set(pid_click.clone())
-                                            >
-                                                <input
-                                                    type="checkbox"
-                                                    class="rail-check"
-                                                    prop:checked=move || selected.get()
-                                                    on:change=move |ev| selected.set(event_target_checked(&ev))
-                                                />
-                                                <span class="rail-ico" style=format!("background:{}", p.color)><PlatformLogo platform=pid_value.clone()/></span>
-                                                <span class="rail-name">{p.name.clone()}</span>
-                                                <span class=move || {
-                                                    let ok = ctx.accounts.get().iter().any(|a| a.platform == pid_status_cls && a.has_cookie && a.status != "invalid");
-                                                    if ok { "rail-count ready" } else { "rail-count missing" }
-                                                }>
-                                                    {move || {
-                                                        let accounts = ctx.accounts.get();
-                                                        if accounts.iter().any(|a| a.platform == pid_status_txt && a.has_cookie && a.status != "invalid") {
-                                                            "已登录".to_string()
-                                                        } else if accounts.iter().any(|a| a.platform == pid_status_txt) {
-                                                            "已失效".to_string()
-                                                        } else {
-                                                            "未登录".to_string()
-                                                        }
-                                                    }}
-                                                </span>
-                                            </div>
-                                        }
-                                    }}
-                                />
-                            </div>
-                            <div class="studio-settings">
-                                {move || {
-                                    let pid = active_platform.get();
-                                    let Some(meta) = ctx.platforms.get().into_iter().find(|p| p.id == pid) else {
-                                        return view! { <div class="empty-inline">"正在加载平台信息…"</div> }.into_any();
-                                    };
-                                    let Some(decl) = decls.for_platform(&pid) else {
-                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
-                                    };
-                                    let Some(extra) = extras.for_platform(&pid) else {
-                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
-                                    };
-                                    view! {
-                                        <PlatformSettings
-                                            meta=meta
-                                            decl=decl
-                                            extra=extra
-                                            cover_portrait=cover_portrait
-                                            cover_landscape=cover_landscape
-                                            video_analysis=video_analysis
-                                            video_analyzing=video_analyzing
-                                        />
-                                    }.into_any()
-                                }}
-                            </div>
-                        </div>
-                    </section>
-                </div>
-            </div>
             <div class="publish-dock">
                 <div class="publish-dock-info">
                     {move || {
@@ -2906,13 +2504,437 @@ fn PublishView() -> impl IntoView {
                 </button>
             </div>
 
+            <div class="publish-grid">
+                <aside class="rundown-rail" aria-label="发布步骤">
+                    <div class="rundown-caption">"发布单"</div>
+                    <div class="rundown-steps">
+                        <button type="button" class="rundown-step" on:click=move |_| scroll_to_id("source-step")>
+                            <span class="rundown-no">"01"</span>
+                            <span class="rundown-label">"画面"</span>
+                        </button>
+                        <button type="button" class="rundown-step" on:click=move |_| scroll_to_id("copy-step")>
+                            <span class="rundown-no">"02"</span>
+                            <span class="rundown-label">"文案"</span>
+                        </button>
+                        <button type="button" class="rundown-step" on:click=move |_| scroll_to_id("platform-studio")>
+                            <span class="rundown-no">"03"</span>
+                            <span class="rundown-label">"平台"</span>
+                        </button>
+                    </div>
+                    <div class="rundown-foot">
+                        {move || format!("{} 路已选", selected_count())}
+                    </div>
+                </aside>
+                <div class="col-left">
+                    <section class="sheet source-sheet" id="source-step">
+                        <div class="sheet-head">
+                            <span class="sheet-index">"01"</span>
+                            <div class="sheet-heading">
+                                <div class="sheet-title">"视频素材"</div>
+                                <div class="sheet-desc">"mp4 / mov。选择后自动预览，并从视频中抓取封面候选帧"</div>
+                            </div>
+                        </div>
+                        <div class="video-pick" class:has-file=move || !video_path.get().is_empty()>
+                            <div class="video-pick-icon"><Icon name="video"/></div>
+                            <div class="video-pick-body">
+                                <div class="video-pick-name">
+                                    {move || {
+                                        let p = video_path.get();
+                                        if p.is_empty() { "尚未选择视频文件".to_string() } else { file_name(&p) }
+                                    }}
+                                </div>
+                                <div class="video-pick-path">
+                                    {move || {
+                                        let p = video_path.get();
+                                        if p.is_empty() { "点击右侧按钮选择本地视频（mp4 / mov），选择后自动分析".to_string() } else { p }
+                                    }}
+                                </div>
+                            </div>
+                            <button class="btn btn-ghost" disabled=move || video_analyzing.get() on:click=pick_video>
+                                <Icon name="upload"/>
+                                {move || {
+                                    if video_analyzing.get() {
+                                        "分析中…".to_string()
+                                    } else if video_path.get().is_empty() {
+                                        "选择视频".to_string()
+                                    } else {
+                                        "更换视频".to_string()
+                                    }
+                                }}
+                            </button>
+                        </div>
+                        {move || {
+                            let p = video_path.get();
+                            if p.is_empty() {
+                                return None;
+                            }
+                            let src = convert_file_src(&p);
+                            let poster = video_analysis
+                                .get()
+                                .and_then(|a| a.poster)
+                                .unwrap_or_default();
+                            Some(view! {
+                                <div class="video-preview-wrap">
+                                    <video
+                                        class="video-preview"
+                                        controls=true
+                                        preload="metadata"
+                                        playsinline=true
+                                        src=src
+                                        poster=poster
+                                    ></video>
+                                    <div class="video-preview-meta">
+                                        {move || {
+                                            if video_analyzing.get() {
+                                                view! {
+                                                    <div class="video-meta-row analyzing">
+                                                        <span class="mini-spinner"></span>
+                                                        <span>"正在分析视频并自动抓取封面帧…"</span>
+                                                    </div>
+                                                }.into_any()
+                                            } else if let Some(info) = video_analysis.get() {
+                                                view! {
+                                                    <div class="video-meta-row">
+                                                        <span>{format!(
+                                                            "时长 {:.1}s · {}×{} · {:.0} fps",
+                                                            info.duration, info.width, info.height, info.fps
+                                                        )}</span>
+                                                        <span class="video-meta-ok">{format!(
+                                                            "已自动抓取 {} 张候选封面帧，可在右侧直接点选更换首图",
+                                                            info.frames.len()
+                                                        )}</span>
+                                                    </div>
+                                                }.into_any()
+                                            } else {
+                                                let err = video_error.get();
+                                                if err.is_empty() {
+                                                    view! { <div class="video-meta-row">"等待分析视频…"</div> }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <div class="video-meta-row error">
+                                                            <span>{format!("自动抓取封面失败：{err}")}</span>
+                                                        </div>
+                                                    }.into_any()
+                                                }
+                                            }
+                                        }}
+                                    </div>
+                                </div>
+                            })
+                        }}
+                    </section>
+
+                    <section class="sheet copy-sheet" id="copy-step">
+                        <div class="sheet-head">
+                            <span class="sheet-index">"02"</span>
+                            <div class="sheet-heading">
+                                <div class="sheet-title">"文案与时间"</div>
+                                <div class="sheet-desc">"作为默认文案；各平台的标题与简介可在右侧单独覆盖"</div>
+                            </div>
+                        </div>
+                        <div class="field field-title">
+                            <div class="field-label">
+                                <span>"视频标题"<span class="optional">"（选填）"</span></span>
+                                <span class="field-hint">{move || format!("{}/30", title.get().chars().count())}</span>
+                            </div>
+                            <input
+                                class="input"
+                                type="text"
+                                placeholder="视频默认标题（选填，抖音、微博最多 30 字；各平台可单独覆盖）"
+                                prop:value=move || title.get()
+                                on:input=move |ev| title.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <div class="field field-desc">
+                            <div class="field-label">
+                                <span>"视频简介"</span>
+                                <span class="field-hint">{move || format!("{}/1000", desc.get().chars().count())}</span>
+                            </div>
+                            <textarea
+                                class="textarea desc-area"
+                                placeholder="补充视频默认简介（可选）；各平台可在右侧填写独立视频简介覆盖"
+                                prop:value=move || desc.get()
+                                on:input=move |ev| desc.set(event_target_value(&ev))
+                            ></textarea>
+                        </div>
+                        <div class="field field-tags">
+                            <div class="field-label">
+                                <span>"话题标签"</span>
+                                <span class="field-hint">{move || format!("{}/9", tags.get().len())}</span>
+                            </div>
+                            <div class="tag-list">
+                                <For
+                                    each={move || tags.get()}
+                                    key=|t| t.clone()
+                                    children={move |t| {
+                                        let t_remove = t.clone();
+                                        view! {
+                                            <span class="tag-chip">
+                                                <span>{format!("#{}", t)}</span>
+                                                <button
+                                                    type="button"
+                                                    class="tag-remove"
+                                                    title="移除标签"
+                                                    on:click=move |_| {
+                                                        tags.update(|list| list.retain(|x| x != &t_remove));
+                                                    }
+                                                >"×"</button>
+                                            </span>
+                                        }
+                                    }}
+                                />
+                            </div>
+                            <div class="tag-input-row">
+                                <input
+                                    class="input"
+                                    type="text"
+                                    placeholder="输入话题后按 Enter 或点击添加（空格 / 逗号可一次添加多个，不带 #）"
+                                    prop:value=move || tag_input.get()
+                                    on:input=move |ev| tag_input.set(event_target_value(&ev))
+                                    on:keydown=move |ev| {
+                                        if ev.key() == "Enter" {
+                                            ev.prevent_default();
+                                            add_tags_action();
+                                        }
+                                    }
+                                />
+                                <button class="btn btn-ghost" on:click=add_tags>"添加"</button>
+                            </div>
+                            <div class="rmb-hint">"话题标签最多 9 个，会作为平台话题提交；重复标签自动忽略。"</div>
+                        </div>
+                        <div class="field schedule-field" id="schedule-field">
+                            <div class="schedule-title">"发布时间"</div>
+                            <label class="check-wrap small">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || schedule_enabled.get()
+                                    on:change=move |ev| schedule_enabled.set(event_target_checked(&ev))
+                                />
+                                <span>"定时发布（微博暂不支持，将立即发布）"</span>
+                            </label>
+                            <input
+                                class="input"
+                                type="datetime-local"
+                                prop:disabled=move || !schedule_enabled.get()
+                                prop:value=move || schedule.get()
+                                on:input=move |ev| schedule.set(event_target_value(&ev))
+                            />
+                            <div class="schedule-presets">
+                                <span class="schedule-preset-label">"快捷时间"</span>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_one_hour_later());
+                                        schedule_enabled.set(true);
+                                    }
+                                >"1 小时后"</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_next_hour(20));
+                                        schedule_enabled.set(true);
+                                    }
+                                >{next_evening_label}</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn"
+                                    on:click=move |_| {
+                                        schedule.set(schedule_at_next(1, 10));
+                                        schedule_enabled.set(true);
+                                    }
+                                >"明天 10:00"</button>
+                                <button
+                                    type="button"
+                                    class="chip-btn ghost"
+                                    on:click=move |_| schedule.set(String::new())
+                                >"清空"</button>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <div class="col-right">
+                    <section class="preset-card" aria-label="声明方案">
+                        <div class="preset-head preset-head-row">
+                            <div class="preset-heading">
+                                <div class="card-title preset-title">"声明方案"</div>
+                                <div class="preset-desc">"一键写入四平台；之后仍可逐平台调整"</div>
+                            </div>
+                            <span class="preset-save-hint">
+                                <Icon name="shield"/>
+                                "自定义映射自动保存"
+                            </span>
+                        </div>
+                        <div class="preset-grid">
+                            <div class="preset-item preset-original">
+                                <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Original)>
+                                    <span class="preset-ico">"原"</span>
+                                    <span class="preset-text">
+                                        <b>
+                                            "原创"
+                                            <span class=move || if ctx.preset_overrides.get().original.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                                {move || if ctx.preset_overrides.get().original.is_empty() { "默认" } else { "已自定义" }}
+                                            </span>
+                                        </b>
+                                        <small>"套用原创声明设置"</small>
+                                    </span>
+                                </button>
+                                <div class="preset-item-foot">
+                                    <button
+                                        type="button"
+                                        class="link-btn preset-edit-btn"
+                                        on:click=move |_| open_preset_editor(PresetKind::Original)
+                                    >"自定义"</button>
+                                </div>
+                            </div>
+                            <div class="preset-item preset-repost">
+                                <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Repost)>
+                                    <span class="preset-ico">"转"</span>
+                                    <span class="preset-text">
+                                        <b>
+                                            "转载"
+                                            <span class=move || if ctx.preset_overrides.get().repost.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                                {move || if ctx.preset_overrides.get().repost.is_empty() { "默认" } else { "已自定义" }}
+                                            </span>
+                                        </b>
+                                        <small>"套用转载声明设置"</small>
+                                    </span>
+                                </button>
+                                <div class="preset-item-foot">
+                                    <button
+                                        type="button"
+                                        class="link-btn preset-edit-btn"
+                                        on:click=move |_| open_preset_editor(PresetKind::Repost)
+                                    >"自定义"</button>
+                                </div>
+                            </div>
+                            <div class="preset-item preset-ai">
+                                <button type="button" class="preset-btn" on:click=move |_| apply_preset_ui(PresetKind::Ai)>
+                                    <span class="preset-ico">"AI"</span>
+                                    <span class="preset-text">
+                                        <b>
+                                            "AI 生成"
+                                            <span class=move || if ctx.preset_overrides.get().ai.is_empty() { "preset-badge default" } else { "preset-badge custom" }>
+                                                {move || if ctx.preset_overrides.get().ai.is_empty() { "默认" } else { "已自定义" }}
+                                            </span>
+                                        </b>
+                                        <small>"套用 AI 生成标注设置"</small>
+                                    </span>
+                                </button>
+                                <div class="preset-item-foot">
+                                    <button
+                                        type="button"
+                                        class="link-btn preset-edit-btn"
+                                        on:click=move |_| open_preset_editor(PresetKind::Ai)
+                                    >"自定义"</button>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                    <section class="platform-studio sticky-card" id="platform-studio">
+                        <div class="studio-head">
+                            <div>
+                                <div class="studio-title">"播出通道"</div>
+                            </div>
+                            <div class="studio-sub">
+                                {move || format!(
+                                    "已选 {}/{} 路 · 点击通道切换设置",
+                                    selected_count(),
+                                    ctx.platforms.get().len()
+                                )}
+                            </div>
+                        </div>
+                        <div class="studio-main">
+                            <div class="studio-rail">
+                                <For
+                                    each={move || ctx.platforms.get()}
+                                    key=|p| p.id.clone()
+                                    children={move |p| {
+                                        let pid_active = p.id.clone();
+                                        let pid_click = p.id.clone();
+                                        let pid_missing = p.id.clone();
+                                        let pid_status_cls = p.id.clone();
+                                        let pid_status_txt = p.id.clone();
+                                        let pid_value = p.id.clone();
+                                        let selected = match p.id.as_str() {
+                                            "douyin" => sel_douyin,
+                                            "kuaishou" => sel_kuaishou,
+                                            "tencent" => sel_tencent,
+                                            _ => sel_weibo,
+                                        };
+                                        view! {
+                                            <div
+                                                class="rail-item"
+                                                class:active=move || active_platform.get() == pid_active
+                                                class:missing=move || !ctx.accounts.get().iter().any(|a| a.platform == pid_missing && a.has_cookie && a.status != "invalid")
+                                                on:click=move |_| active_platform.set(pid_click.clone())
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    class="rail-check"
+                                                    prop:checked=move || selected.get()
+                                                    on:change=move |ev| selected.set(event_target_checked(&ev))
+                                                />
+                                                <span class="rail-ico" style=format!("background:{}", p.color)><PlatformLogo platform=pid_value.clone()/></span>
+                                                <span class="rail-name">{p.name.clone()}</span>
+                                                <span class=move || {
+                                                    let ok = ctx.accounts.get().iter().any(|a| a.platform == pid_status_cls && a.has_cookie && a.status != "invalid");
+                                                    if ok { "rail-count ready" } else { "rail-count missing" }
+                                                }>
+                                                    {move || {
+                                                        let accounts = ctx.accounts.get();
+                                                        if accounts.iter().any(|a| a.platform == pid_status_txt && a.has_cookie && a.status != "invalid") {
+                                                            "已登录".to_string()
+                                                        } else if accounts.iter().any(|a| a.platform == pid_status_txt) {
+                                                            "已失效".to_string()
+                                                        } else {
+                                                            "未登录".to_string()
+                                                        }
+                                                    }}
+                                                </span>
+                                            </div>
+                                        }
+                                    }}
+                                />
+                            </div>
+                            <div class="studio-settings">
+                                {move || {
+                                    let pid = active_platform.get();
+                                    let Some(meta) = ctx.platforms.get().into_iter().find(|p| p.id == pid) else {
+                                        return view! { <div class="empty-inline">"正在加载平台信息…"</div> }.into_any();
+                                    };
+                                    let Some(decl) = decls.for_platform(&pid) else {
+                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
+                                    };
+                                    let Some(extra) = extras.for_platform(&pid) else {
+                                        return view! { <div class="empty-inline">"未知平台"</div> }.into_any();
+                                    };
+                                    view! {
+                                        <PlatformSettings
+                                            meta=meta
+                                            decl=decl
+                                            extra=extra
+                                            cover_portrait=cover_portrait
+                                            cover_landscape=cover_landscape
+                                            video_analysis=video_analysis
+                                            video_analyzing=video_analyzing
+                                        />
+                                    }.into_any()
+                                }}
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
             {move || {
                 let Some(kind) = editor_kind.get() else { return None; };
                 let platforms = ctx.platforms.get();
                 Some(view! {
                     <div class="modal-mask">
                         <div class="modal preset-editor-modal">
-                            <div class="modal-kicker">"PRESET EDITOR"</div>
                             <div class="modal-title">{format!("自定义「{}」一键套用", kind.label())}</div>
                             <div class="modal-sub">
                                 "为四个平台分别选择点击该按钮时写入的声明 / 视频类型 / 原创开关；保存后下次自动沿用，未自定义时使用系统默认映射。"
@@ -3250,7 +3272,8 @@ fn AssetsView() -> impl IntoView {
                 </div>
             </div>
 
-            <section class="card asset-panel">
+            <div class="asset-browser">
+            <section class="asset-panel">
                 <div class="asset-controls">
                     <div class="asset-platform-tabs">
                         <For
@@ -3330,7 +3353,7 @@ fn AssetsView() -> impl IntoView {
                 </div>
             </section>
 
-            <section class="card asset-list-card">
+            <section class="asset-list-card">
                 {move || {
                     let pid = platform.get();
                     if loading.get() {
@@ -3441,6 +3464,7 @@ fn AssetsView() -> impl IntoView {
                     }.into_any())
                 }}
             </section>
+            </div>
 
             {move || {
                 confirm.get().map(|work| {
@@ -3453,7 +3477,6 @@ fn AssetsView() -> impl IntoView {
                     view! {
                         <div class="modal-mask">
                             <div class="modal confirm-modal">
-                                <div class="modal-kicker">"DANGER ZONE"</div>
                                 <div class="modal-title">"撤销并删除作品？"</div>
                                 <p class="sms-desc">
                                     "将从平台账号中删除以下作品，操作不可恢复。删除后会自动刷新作品列表确认结果。"
@@ -4265,6 +4288,7 @@ fn TasksView() -> impl IntoView {
 
     view! {
         <div class="page tasks-page">
+            <section class="task-command">
             <div class="toolbar">
                 <div class="tabs">
                     <button class:active=move || tab.get() == "all" on:click=move |_| tab.set("all")>"全部任务"</button>
@@ -4310,6 +4334,7 @@ fn TasksView() -> impl IntoView {
                     {move || format!("共 {} 条", filtered.get().len())}
                 </span>
             </div>
+            </section>
             <div class="stats-row task-stats">
                 <div class="stat-card">
                     <div class="stat-label">"进行中"</div>
@@ -5187,7 +5212,6 @@ fn SettingsView() -> impl IntoView {
 
             <div class="settings-grid">
                 <section class="card">
-                    <div class="card-kicker">"PREFERENCES"</div>
                     <div class="card-title">"运行模式"</div>
                     <label class="setting-row">
                         <div>
@@ -5219,7 +5243,6 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
-                    <div class="card-kicker">"DIAGNOSTICS"</div>
                     <div class="card-title">"Worker 自检"</div>
                     <p class="setting-desc">"检查 Python worker、patchright 与 social-auto-upload 主线是否就绪（按当前演练/真实模式）。"</p>
                     <button class="btn btn-ghost" disabled=move || ping_running.get() on:click=run_ping>
@@ -5238,7 +5261,6 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
-                    <div class="card-kicker">"MAINTENANCE"</div>
                     <div class="card-title">"数据与维护"</div>
                     <p class="setting-desc">"发布日志与失败现场自动保留最近 200 份；日志目录为 0600 文件，不含 Cookie 明文。清理仅移除可重建的封面帧缓存与失败现场，不影响账号、Cookie、浏览器档案与数据库。"</p>
                     <div class="maintenance-actions">
@@ -5296,7 +5318,6 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
-                    <div class="card-kicker">"SYSTEM"</div>
                     <div class="card-title">"本机信息"</div>
                     <div class="kv"><span>"数据目录"</span><code>{move || info_field(ctx, &["dataDir"])}</code></div>
                     <div class="kv"><span>"Python"</span><code>{move || info_field(ctx, &["worker", "python"])}</code></div>
@@ -5307,7 +5328,6 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
-                    <div class="card-kicker">"INTEGRATION"</div>
                     <div class="card-title">"MCP 接入（Claude Desktop / Codex / OpenCode）"</div>
                     <p class="setting-desc">"在支持 stdio 的 MCP 客户端配置下面这段即可获得 9 个工具：platform_list、account_list、account_check、video_publish、task_list、task_get、task_refresh_status、task_cancel、publish_history。"</p>
                     <pre class="code-block">{mcp_snippet}</pre>
@@ -5315,7 +5335,6 @@ fn SettingsView() -> impl IntoView {
                 </section>
 
                 <section class="card">
-                    <div class="card-kicker">"ABOUT"</div>
                     <div class="card-title">"关于"</div>
                     <p class="setting-desc">"融媒发布台 v0.1.1 · Tauri 2 + Leptos 0.8（Rust）+ Python worker（patchright）+ social-auto-upload 主线。"</p>
                     <p class="setting-desc">"数据与 Cookie 仅保存在本机；Cookie 使用 Keychain 主密钥 + AES-256-GCM 加密落盘。内部测试版本，未签名分发。"</p>

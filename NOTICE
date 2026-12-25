@@ -28,7 +28,19 @@ Copyright (c) 2026 video-publisher contributors
      `backend/impl/platform_meta.py` 中的实现（按 fail-closed 原则重写为补丁子类与辅助函数），其余业务逻辑仍为本项目独立实现。
    - 本项目未使用其 Vue 前端、后端框架或数据库结构。
 
-4) 说明
+4) Noto Sans SC（界面字体）
+   - 主体：Google / Adobe（Noto 项目）
+   - 许可证：SIL Open Font License 1.1（全文见 frontend/fonts/OFL.txt）
+   - 来源：@fontsource-variable/noto-sans-sc 5.3.2（随前端打包，按 unicode-range 分片）
+   - 使用方式：未修改字体文件；仅在界面样式中作为自托管字体加载。
+
+5) Unslop（界面设计方法参考）
+   - 作者：Damir Sokolovsky（@heydamir）
+   - 许可证：CC BY 4.0
+   - 来源：https://github.com/heydamir/unslop
+   - 使用方式：按其排版、色彩、间距与组件规范进行界面重构；未复制其示例页面代码。
+
+6) 说明
    - 本项目未使用 Go / MyGo、Vue、Electron、Flask、CloakBrowser 的代码。
    - 本项目在未签名状态下仅供本机开发与测试使用。
 

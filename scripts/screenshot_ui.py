@@ -536,16 +536,9 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
   }};
   window.__MOCK_STATE__ = state;
   window.__MOCK_ALL_ACCOUNTS__ = MOCK.allAccounts;
-  // patchright 的 page.evaluate 在隔离世界执行，改用一个隐藏按钮从主世界切换 mock 账号
-  document.addEventListener('DOMContentLoaded', () => {{
-    if (document.getElementById('__mock_fill_accounts')) return;
-    const btn = document.createElement('button');
-    btn.id = '__mock_fill_accounts';
-    btn.type = 'button';
-    btn.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;z-index:99999;border:0;padding:0;';
-    btn.addEventListener('click', () => {{ state.accounts = MOCK.allAccounts.slice(); }});
-    document.body.appendChild(btn);
-  }});
+  // patchright 的 page.evaluate 在隔离世界执行，不能直接改这个闭包里的 state。
+  // DOM 是两个世界共享的：测试脚本设置 body.dataset.mockFillAccounts=1，
+  // 下一次 account_list 调用就在这里读取开关并返回四平台完整账号。
   const ok = (v) => Promise.resolve(JSON.parse(JSON.stringify(v)));
   // serde-wasm-bindgen 可能把参数对象序列化为 JS Map，这里统一转成普通对象
   const plain = (v) => {{
@@ -570,7 +563,11 @@ def build_mock_init_script(platforms: list[dict], files: dict[str, str], analysi
         switch (cmd) {{
           case 'platform_list': return ok(MOCK.platforms);
           case 'settings_get': return ok(MOCK.settings);
-          case 'account_list': return ok(state.accounts);
+          case 'account_list':
+            if (document.body && document.body.dataset.mockFillAccounts === '1') {{
+              state.accounts = MOCK.allAccounts.slice();
+            }}
+            return ok(state.accounts);
           case 'app_info': return ok({{ worker: {{ python: '3.12.16', fake: false }}, dataDir: '/mock/data', upstreamCommit: 'ea11309' }});
           case 'preset_overrides_get': return ok(state.overrides);
           case 'preset_override_save': {{
@@ -639,6 +636,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(ROOT / "docs/screenshots"))
     parser.add_argument("--scale", type=int, default=2, help="设备像素比（文档截图可用 1 控制体积）")
+    parser.add_argument("--width", type=int, default=1400, help="窗口逻辑宽度（最小支持 1120）")
+    parser.add_argument("--height", type=int, default=880, help="窗口逻辑高度（最小支持 720）")
     args = parser.parse_args()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -660,7 +659,7 @@ def main() -> int:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, channel="chromium", args=["--no-sandbox"])
             context = browser.new_context(
-                viewport={"width": 1400, "height": 880},
+                viewport={"width": args.width, "height": args.height},
                 device_scale_factor=args.scale,
                 locale="zh-CN",
                 color_scheme="light",
@@ -684,11 +683,15 @@ def main() -> int:
             page.wait_for_timeout(200)
 
             # 2) 补齐账号（模拟从账号矩阵返回）→ 选择视频 → 填标题/简介/话题/定时
-            page.locator("#__mock_fill_accounts").click(force=True)
-            page.wait_for_function(
-                "() => document.querySelectorAll('.rail-count.ready').length === 4",
-                timeout=10000,
-            )
+            # patchright 的 evaluate 在隔离世界执行；用共享 DOM 上的 dataset
+            # 作为开关，下一次 account_list 轮询会读取并返回完整账号。
+            page.evaluate("document.body.dataset.mockFillAccounts = '1'")
+            for _ in range(20):
+                if page.locator(".rail-count.ready").count() == 4:
+                    break
+                page.wait_for_timeout(500)
+            else:
+                raise RuntimeError("mock 账号填充后，四路通道未在 10 秒内全部就绪")
             page.locator(".video-pick .btn").click()
             page.wait_for_selector(".rmb-cover-img", timeout=10000)
             page.wait_for_timeout(500)
@@ -769,7 +772,7 @@ def main() -> int:
 
             # 6) 深色模式（跟随系统 prefers-color-scheme: dark）
             dark_ctx = browser.new_context(
-                viewport={"width": 1400, "height": 880},
+                viewport={"width": args.width, "height": args.height},
                 device_scale_factor=args.scale,
                 locale="zh-CN",
                 color_scheme="dark",
